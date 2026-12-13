@@ -886,11 +886,373 @@ std::string Database::ExportAllDataJson() const
     return j.str();
 }
 
-std::tuple<bool, std::string> Database::ImportAllDataJson(const std::string &/*json*/)
+// ── Minimal JSON parser (file-local) ─────────────────────────────────────────
+
+namespace {
+
+struct Parser {
+    const char *p, *end;
+    explicit Parser(const std::string &s)
+        : p(s.c_str()), end(s.c_str() + s.size()) {}
+
+    bool atEnd() const { return p >= end; }
+
+    void ws()
+    {
+        while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n'))
+            ++p;
+    }
+    bool ch(char c)
+    {
+        ws();
+        if (p < end && *p == c) { ++p; return true; }
+        return false;
+    }
+    bool peek(char c)
+    {
+        ws();
+        return p < end && *p == c;
+    }
+    std::string str()
+    {
+        ws();
+        if (p >= end || *p != '"') return {};
+        ++p;
+        std::string r;
+        while (p < end && *p != '"') {
+            if (*p == '\\') {
+                ++p;
+                if (p >= end) break;
+                switch (*p) {
+                    case '"':  r += '"';  break;
+                    case '\\': r += '\\'; break;
+                    case 'n':  r += '\n'; break;
+                    case 't':  r += '\t'; break;
+                    case 'r':  r += '\r'; break;
+                    default:   r += *p;  break;
+                }
+            } else {
+                r += *p;
+            }
+            ++p;
+        }
+        if (p < end) ++p;
+        return r;
+    }
+    int integer()
+    {
+        ws();
+        bool neg = p < end && *p == '-';
+        if (neg) ++p;
+        int v = 0;
+        while (p < end && *p >= '0' && *p <= '9')
+            v = v * 10 + (*p++ - '0');
+        return neg ? -v : v;
+    }
+    std::string key() { std::string k = str(); ch(':'); return k; }
+    void skipValue()
+    {
+        ws();
+        if (atEnd()) return;
+        if (*p == '"') { str(); return; }
+        if (*p == '{') {
+            ++p;
+            if (ch('}')) return;
+            do { str(); ch(':'); skipValue(); } while (ch(','));
+            ch('}');
+            return;
+        }
+        if (*p == '[') {
+            ++p;
+            if (ch(']')) return;
+            do { skipValue(); } while (ch(','));
+            ch(']');
+            return;
+        }
+        // number, true, false, null
+        while (p < end && *p != ',' && *p != '}' && *p != ']'
+               && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n')
+            ++p;
+    }
+};
+
+} // anonymous namespace
+
+std::tuple<bool, std::string> Database::ImportAllDataJson(const std::string &json)
 {
-    // Full JSON parsing for the backup format is non-trivial without a library.
-    // The Python side writes the backup; the C++ side reads its own exported format.
-    // For now, delegate to the Python backup files by reading them externally.
-    // TODO: integrate a lightweight JSON parser (e.g., nlohmann/json via vcpkg)
-    return {false, "Import from JSON not yet implemented in C++ build"};
+    if (!db_) return {false, "Database not open"};
+
+    Parser p(json);
+
+    // Backup files are wrapped: { "backup_timestamp": "...", "data": { ... } }
+    if (!p.ch('{')) return {false, "Invalid backup: expected '{'"};
+
+    bool foundData = false;
+    while (!p.peek('}') && !p.atEnd()) {
+        std::string k = p.key();
+        if (k == "data") { foundData = true; break; }
+        p.skipValue();
+        p.ch(',');
+    }
+    if (!foundData) return {false, "Backup file is missing the 'data' section"};
+    if (!p.ch('{')) return {false, "Invalid backup: 'data' is not an object"};
+
+    // ── Collect all records before touching the DB ────────────────────────────
+
+    struct MemberRec { int oldId = -1; Member m; };
+    struct SessionRec { int oldId = -1; Session s; };
+    struct AttRec { int oldSessionId = 0, oldMemberId = 0, attended = 0; };
+
+    std::vector<MemberRec>   memberRecs;
+    std::vector<SessionRec>  sessionRecs;
+    std::vector<AttRec>      attRecs;
+    std::vector<std::string> locations;
+    std::vector<std::string> certTypes;
+
+    while (!p.peek('}') && !p.atEnd()) {
+        std::string section = p.key();
+
+        if (section == "members") {
+            if (!p.ch('[')) return {false, "Expected array for 'members'"};
+            while (!p.peek(']') && !p.atEnd()) {
+                if (!p.ch('{')) break;
+                MemberRec rec;
+                rec.m.memberStatus = "Member";
+                rec.m.memberRole   = "None";
+                while (!p.peek('}') && !p.atEnd()) {
+                    std::string k2 = p.key();
+                    if      (k2 == "id")                      rec.oldId = p.integer();
+                    else if (k2 == "first_name")              rec.m.firstName = p.str();
+                    else if (k2 == "last_name")               rec.m.lastName = p.str();
+                    else if (k2 == "address")                 rec.m.address = p.str();
+                    else if (k2 == "cell_phone")              rec.m.cellPhone = p.str();
+                    else if (k2 == "home_phone")              rec.m.homePhone = p.str();
+                    else if (k2 == "email")                   rec.m.email = p.str();
+                    else if (k2 == "alternate_email")         rec.m.alternateEmail = p.str();
+                    else if (k2 == "emergency_contact_name")  rec.m.emergencyContactName = p.str();
+                    else if (k2 == "emergency_contact_phone") rec.m.emergencyContactPhone = p.str();
+                    else if (k2 == "ham_callsign")            rec.m.hamCallsign = p.str();
+                    else if (k2 == "mission_eligible")        rec.m.missionEligible = p.integer() != 0;
+                    else if (k2 == "member_status")           rec.m.memberStatus = p.str();
+                    else if (k2 == "member_role")             rec.m.memberRole = p.str();
+                    else if (k2 == "certifications") {
+                        if (p.ch('{')) {
+                            while (!p.peek('}') && !p.atEnd()) {
+                                std::string cn = p.str(); p.ch(':');
+                                std::string cd = p.str();
+                                if (!cn.empty()) rec.m.certifications[cn] = cd;
+                                p.ch(',');
+                            }
+                            p.ch('}');
+                        } else { p.skipValue(); }
+                    } else { p.skipValue(); }
+                    p.ch(',');
+                }
+                p.ch('}');
+                if (!rec.m.firstName.empty() && !rec.m.lastName.empty())
+                    memberRecs.push_back(std::move(rec));
+                p.ch(',');
+            }
+            p.ch(']');
+
+        } else if (section == "training_sessions") {
+            if (!p.ch('[')) return {false, "Expected array for 'training_sessions'"};
+            while (!p.peek(']') && !p.atEnd()) {
+                if (!p.ch('{')) break;
+                SessionRec rec;
+                rec.s.type = "Weekend Training";
+                while (!p.peek('}') && !p.atEnd()) {
+                    std::string k2 = p.key();
+                    if      (k2 == "id")           rec.oldId = p.integer();
+                    else if (k2 == "location")     rec.s.location = p.str();
+                    else if (k2 == "session_date") rec.s.date = p.str();
+                    else if (k2 == "session_type") rec.s.type = p.str();
+                    else if (k2 == "description")  rec.s.description = p.str();
+                    else                           p.skipValue();
+                    p.ch(',');
+                }
+                p.ch('}');
+                if (!rec.s.location.empty() && !rec.s.date.empty())
+                    sessionRecs.push_back(std::move(rec));
+                p.ch(',');
+            }
+            p.ch(']');
+
+        } else if (section == "attendance") {
+            if (!p.ch('[')) return {false, "Expected array for 'attendance'"};
+            while (!p.peek(']') && !p.atEnd()) {
+                if (!p.ch('{')) break;
+                AttRec rec{};
+                while (!p.peek('}') && !p.atEnd()) {
+                    std::string k2 = p.key();
+                    if      (k2 == "session_id") rec.oldSessionId = p.integer();
+                    else if (k2 == "member_id")  rec.oldMemberId  = p.integer();
+                    else if (k2 == "attended")   rec.attended     = p.integer();
+                    else                         p.skipValue();
+                    p.ch(',');
+                }
+                p.ch('}');
+                attRecs.push_back(rec);
+                p.ch(',');
+            }
+            p.ch(']');
+
+        } else if (section == "training_locations") {
+            if (!p.ch('[')) return {false, "Expected array for 'training_locations'"};
+            while (!p.peek(']') && !p.atEnd()) {
+                std::string loc = p.str();
+                if (!loc.empty()) locations.push_back(loc);
+                p.ch(',');
+            }
+            p.ch(']');
+
+        } else if (section == "certification_types") {
+            if (!p.ch('[')) return {false, "Expected array for 'certification_types'"};
+            while (!p.peek(']') && !p.atEnd()) {
+                std::string cert = p.str();
+                if (!cert.empty()) certTypes.push_back(cert);
+                p.ch(',');
+            }
+            p.ch(']');
+
+        } else {
+            p.skipValue();
+        }
+        p.ch(',');
+    }
+
+    // ── Write to database in a transaction ────────────────────────────────────
+
+    Exec("BEGIN TRANSACTION");
+
+    Exec("DELETE FROM attendance");
+    Exec("DELETE FROM certifications");
+    Exec("DELETE FROM members");
+    Exec("DELETE FROM training_sessions");
+    Exec("DELETE FROM training_locations");
+    Exec("DELETE FROM certification_types");
+
+    std::map<int, int> memberIdMap;
+    std::map<int, int> sessionIdMap;
+
+    // Certification types
+    {
+        sqlite3_stmt *s = nullptr;
+        sqlite3_prepare_v2(db_,
+            "INSERT INTO certification_types (certification_name, sort_order) VALUES (?,?)",
+            -1, &s, nullptr);
+        for (int i = 0; i < static_cast<int>(certTypes.size()); ++i) {
+            sqlite3_bind_text(s, 1, certTypes[i].c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_int (s, 2, i);
+            sqlite3_step(s); sqlite3_reset(s);
+        }
+        sqlite3_finalize(s);
+    }
+
+    // Training locations
+    {
+        sqlite3_stmt *s = nullptr;
+        sqlite3_prepare_v2(db_,
+            "INSERT OR IGNORE INTO training_locations (location_name) VALUES (?)",
+            -1, &s, nullptr);
+        for (auto &loc : locations) {
+            sqlite3_bind_text(s, 1, loc.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_step(s); sqlite3_reset(s);
+        }
+        sqlite3_finalize(s);
+    }
+
+    // Members
+    {
+        sqlite3_stmt *ins = nullptr;
+        sqlite3_prepare_v2(db_, R"(
+            INSERT INTO members (
+                first_name, last_name, address, cell_phone, home_phone,
+                email, alternate_email, emergency_contact_name,
+                emergency_contact_phone, ham_callsign, mission_eligible,
+                member_status, member_role
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+        )", -1, &ins, nullptr);
+        sqlite3_stmt *cert = nullptr;
+        sqlite3_prepare_v2(db_, R"(
+            INSERT INTO certifications (member_id, certification_name, date_completed)
+            VALUES (?,?,?)
+        )", -1, &cert, nullptr);
+
+        for (auto &rec : memberRecs) {
+            const Member &m = rec.m;
+            sqlite3_bind_text(ins,  1, m.firstName.c_str(),             -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(ins,  2, m.lastName.c_str(),              -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(ins,  3, m.address.c_str(),               -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(ins,  4, m.cellPhone.c_str(),             -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(ins,  5, m.homePhone.c_str(),             -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(ins,  6, m.email.c_str(),                 -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(ins,  7, m.alternateEmail.c_str(),        -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(ins,  8, m.emergencyContactName.c_str(),  -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(ins,  9, m.emergencyContactPhone.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(ins, 10, m.hamCallsign.c_str(),           -1, SQLITE_TRANSIENT);
+            sqlite3_bind_int (ins, 11, m.missionEligible ? 1 : 0);
+            sqlite3_bind_text(ins, 12, m.memberStatus.c_str(),          -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(ins, 13, m.memberRole.c_str(),            -1, SQLITE_TRANSIENT);
+            if (sqlite3_step(ins) == SQLITE_DONE) {
+                int newId = static_cast<int>(sqlite3_last_insert_rowid(db_));
+                if (rec.oldId > 0) memberIdMap[rec.oldId] = newId;
+                for (auto &[cn, cd] : m.certifications) {
+                    sqlite3_bind_int (cert, 1, newId);
+                    sqlite3_bind_text(cert, 2, cn.c_str(), -1, SQLITE_TRANSIENT);
+                    sqlite3_bind_text(cert, 3, cd.c_str(), -1, SQLITE_TRANSIENT);
+                    sqlite3_step(cert); sqlite3_reset(cert);
+                }
+            }
+            sqlite3_reset(ins);
+        }
+        sqlite3_finalize(cert);
+        sqlite3_finalize(ins);
+    }
+
+    // Training sessions
+    {
+        sqlite3_stmt *s = nullptr;
+        sqlite3_prepare_v2(db_, R"(
+            INSERT INTO training_sessions (location, session_date, session_type, description)
+            VALUES (?,?,?,?)
+        )", -1, &s, nullptr);
+        for (auto &rec : sessionRecs) {
+            sqlite3_bind_text(s, 1, rec.s.location.c_str(),    -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(s, 2, rec.s.date.c_str(),        -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(s, 3, rec.s.type.c_str(),        -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(s, 4, rec.s.description.c_str(), -1, SQLITE_TRANSIENT);
+            if (sqlite3_step(s) == SQLITE_DONE) {
+                int newId = static_cast<int>(sqlite3_last_insert_rowid(db_));
+                if (rec.oldId > 0) sessionIdMap[rec.oldId] = newId;
+            }
+            sqlite3_reset(s);
+        }
+        sqlite3_finalize(s);
+    }
+
+    // Attendance (apply remapped IDs)
+    {
+        sqlite3_stmt *s = nullptr;
+        sqlite3_prepare_v2(db_, R"(
+            INSERT INTO attendance (session_id, member_id, attended)
+            VALUES (?,?,?)
+        )", -1, &s, nullptr);
+        for (auto &rec : attRecs) {
+            auto sit = sessionIdMap.find(rec.oldSessionId);
+            auto mit = memberIdMap.find(rec.oldMemberId);
+            if (sit == sessionIdMap.end() || mit == memberIdMap.end()) continue;
+            sqlite3_bind_int(s, 1, sit->second);
+            sqlite3_bind_int(s, 2, mit->second);
+            sqlite3_bind_int(s, 3, rec.attended);
+            sqlite3_step(s); sqlite3_reset(s);
+        }
+        sqlite3_finalize(s);
+    }
+
+    Exec("COMMIT");
+
+    return {true,
+        "Restored " + std::to_string(memberRecs.size()) + " members and " +
+        std::to_string(sessionRecs.size()) + " sessions"};
 }
