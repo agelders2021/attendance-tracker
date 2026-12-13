@@ -55,11 +55,14 @@ class AppVariables:
         self.email = tk.StringVar()
         self.alternate_email = tk.StringVar()
         
-        # Member Status (Member, Candidate, Affiliate, or Pre-Candidate)
-        self.member_status = tk.StringVar(value="")  # Start empty, no default
-        
-        # Member Role (Canine Handler, Field Support, Base Support, Provisional Field Support, None)
-        self.member_role = tk.StringVar(value="None")  # Default to 'None'
+        # Member Status — auto-derived from cert dates; kept as a var for internal use
+        self.member_status = tk.StringVar(value="")
+
+        # Member Roles — one BooleanVar per role; stored as comma-separated TEXT in the DB
+        self.member_roles: dict = {
+            role: tk.BooleanVar(value=False)
+            for role in ui_support.get_member_roles()
+        }
         
         # Emergency Contact
         self.emergency_contact_name = tk.StringVar()
@@ -68,15 +71,39 @@ class AppVariables:
         # Additional Information
         self.ham_callsign = tk.StringVar()
         self.mission_eligible = tk.BooleanVar(value=False)
-        
-        # Certification Dates (Treeview data) — keyed by certification name
+
+        # Membership history dates (date string or "Grandfathered")
+        self.candidacy_date = tk.StringVar()
+        self.full_member_date = tk.StringVar()
+
+        # Certification Dates (Treeview data) — keyed by certification name.
+        # Membership milestones (Pre-Candidate, Candidate, Full Member) are always
+        # prepended so they appear at the top of the cert tree regardless of
+        # what is in certifications.json.
         self.cert_dates: dict = {
             name: tk.StringVar()
-            for name in ui_support.load_certification_names()
+            for name in (ui_support.MEMBERSHIP_CERTS + ui_support.load_certification_names())
         }
         
         # Currently selected member ID for editing
         self.selected_member_id = tk.IntVar(value=-1)
+
+        # ============================================================
+        # Canine Tab Variables
+        # ============================================================
+        self.dog_name = tk.StringVar()
+        self.dog_handler_id = tk.IntVar(value=-1)
+        self.dog_handler_display = tk.StringVar()
+        self.selected_dog_id = tk.IntVar(value=-1)
+
+        _DOG_CERT_NAMES = [
+            "Suitability Test",
+            "Benchmark I",
+            "Benchmark II",
+            "Mock Certification",
+            "Certification",
+        ]
+        self.dog_cert_dates: dict = {name: tk.StringVar() for name in _DOG_CERT_NAMES}
         
         # ============================================================
         # Training Sessions Tab Variables
@@ -114,6 +141,16 @@ class AppVariables:
         # Placeholder for future setup variables
         self.setup_placeholder = tk.StringVar()
         
+    def get_member_role(self) -> str:
+        """Return active roles as a comma-separated string for DB storage."""
+        return ",".join(role for role, var in self.member_roles.items() if var.get())
+
+    def set_member_role(self, value: str):
+        """Populate role checkboxes from a comma-separated string (or legacy 'None')."""
+        active = {v.strip() for v in (value or "").split(",") if v.strip() and v.strip() != "None"}
+        for role, var in self.member_roles.items():
+            var.set(role in active)
+
     def clear_demographics(self):
         """Clear all demographics fields."""
         self.first_name.set("")
@@ -123,12 +160,15 @@ class AppVariables:
         self.home_phone.set("")
         self.email.set("")
         self.alternate_email.set("")
-        self.member_status.set("")  # No default status when clearing
-        self.member_role.set("None")  # Reset to 'None' when clearing
+        self.member_status.set("")
+        for var in self.member_roles.values():
+            var.set(False)
         self.emergency_contact_name.set("")
         self.emergency_contact_phone.set("")
         self.ham_callsign.set("")
         self.mission_eligible.set(False)
+        self.candidacy_date.set("")
+        self.full_member_date.set("")
         for var in self.cert_dates.values():
             var.set("")
         self.selected_member_id.set(-1)
@@ -140,6 +180,15 @@ class AppVariables:
         self.session_type.set("Weekend Training")
         self.session_description.set("")
         self.selected_session_id.set(-1)
+
+    def clear_dog(self):
+        """Clear all canine tab fields."""
+        self.dog_name.set("")
+        self.dog_handler_id.set(-1)
+        self.dog_handler_display.set("")
+        self.selected_dog_id.set(-1)
+        for var in self.dog_cert_dates.values():
+            var.set("")
         
     def get_certification_dates_dict(self) -> dict:
         """Return certification dates as a dictionary.

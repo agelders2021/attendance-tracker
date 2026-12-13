@@ -142,10 +142,16 @@ class DatabaseManager:
         columns = [row[1] for row in cursor.fetchall()]
         if 'member_status' not in columns:
             try:
-                cursor.execute("ALTER TABLE members ADD COLUMN member_status TEXT DEFAULT 'Member'")
+                cursor.execute("ALTER TABLE members ADD COLUMN member_status TEXT DEFAULT 'Full Member'")
                 self.connection.commit()
             except sqlite3.Error:
                 pass  # Column might already exist or table doesn't exist yet
+        # Migrate legacy "Member" status to "Full Member"
+        try:
+            cursor.execute("UPDATE members SET member_status='Full Member' WHERE member_status='Member'")
+            self.connection.commit()
+        except sqlite3.Error:
+            pass
         
         # Check if members table has member_role column, add if missing
         cursor.execute("PRAGMA table_info(members)")
@@ -155,8 +161,67 @@ class DatabaseManager:
                 cursor.execute("ALTER TABLE members ADD COLUMN member_role TEXT DEFAULT 'None'")
                 self.connection.commit()
             except sqlite3.Error:
-                pass  # Column might already exist or table doesn't exist yet
-        
+                pass
+
+        # Add candidacy_date column if missing
+        cursor.execute("PRAGMA table_info(members)")
+        columns = [row[1] for row in cursor.fetchall()]
+        if 'candidacy_date' not in columns:
+            try:
+                cursor.execute("ALTER TABLE members ADD COLUMN candidacy_date TEXT DEFAULT ''")
+                self.connection.commit()
+            except sqlite3.Error:
+                pass
+
+        # Add full_member_date column if missing
+        cursor.execute("PRAGMA table_info(members)")
+        columns = [row[1] for row in cursor.fetchall()]
+        if 'full_member_date' not in columns:
+            try:
+                cursor.execute("ALTER TABLE members ADD COLUMN full_member_date TEXT DEFAULT ''")
+                self.connection.commit()
+            except sqlite3.Error:
+                pass
+
+        # Migrate old candidacy_date / full_member_date into the certifications table
+        # (run once per member; skip if the cert row already exists)
+        try:
+            cursor.execute("""
+                INSERT OR IGNORE INTO certifications (member_id, certification_name, date_completed)
+                SELECT id, 'Candidate', candidacy_date
+                FROM members
+                WHERE candidacy_date != '' AND candidacy_date IS NOT NULL
+            """)
+            cursor.execute("""
+                INSERT OR IGNORE INTO certifications (member_id, certification_name, date_completed)
+                SELECT id, 'Full Member', full_member_date
+                FROM members
+                WHERE full_member_date != '' AND full_member_date IS NOT NULL
+            """)
+            self.connection.commit()
+        except sqlite3.Error:
+            pass
+
+        # Create dogs table if missing
+        cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='dogs'")
+        if not cursor.fetchone():
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS dogs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    handler_id INTEGER,
+                    suitability_test TEXT DEFAULT '',
+                    benchmark_i TEXT DEFAULT '',
+                    benchmark_ii TEXT DEFAULT '',
+                    mock_certification TEXT DEFAULT '',
+                    certification TEXT DEFAULT '',
+                    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (handler_id) REFERENCES members(id) ON DELETE SET NULL
+                )
+            ''')
+            self.connection.commit()
+
     def close(self):
         """Close the database connection."""
         if self.connection:
@@ -221,8 +286,10 @@ class DatabaseManager:
                     emergency_contact_phone TEXT,
                     ham_callsign TEXT,
                     mission_eligible INTEGER DEFAULT 0,
-                    member_status TEXT DEFAULT 'Member',
+                    member_status TEXT DEFAULT 'Full Member',
                     member_role TEXT DEFAULT 'None',
+                    candidacy_date TEXT DEFAULT '',
+                    full_member_date TEXT DEFAULT '',
                     created_at TEXT DEFAULT CURRENT_TIMESTAMP,
                     updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
                     UNIQUE(first_name, last_name)
@@ -294,7 +361,24 @@ class DatabaseManager:
                     sort_order INTEGER DEFAULT 0
                 )
             ''')
-            
+
+            # Create Dogs table
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS dogs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    handler_id INTEGER,
+                    suitability_test TEXT DEFAULT '',
+                    benchmark_i TEXT DEFAULT '',
+                    benchmark_ii TEXT DEFAULT '',
+                    mock_certification TEXT DEFAULT '',
+                    certification TEXT DEFAULT '',
+                    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (handler_id) REFERENCES members(id) ON DELETE SET NULL
+                )
+            ''')
+
             # Insert default user if none exists
             cursor.execute("INSERT OR IGNORE INTO users (username) VALUES (?)", ("default",))
             
@@ -418,6 +502,8 @@ class DatabaseManager:
                         mission_eligible = ?,
                         member_status = ?,
                         member_role = ?,
+                        candidacy_date = ?,
+                        full_member_date = ?,
                         updated_at = CURRENT_TIMESTAMP
                     WHERE id = ?
                 ''', (
@@ -432,8 +518,10 @@ class DatabaseManager:
                     member_data.get('emergency_contact_phone', ''),
                     member_data.get('ham_callsign', ''),
                     1 if member_data.get('mission_eligible', False) else 0,
-                    member_data.get('member_status', 'Member'),
+                    member_data.get('member_status', 'Full Member'),
                     member_data.get('member_role', 'None'),
+                    member_data.get('candidacy_date', ''),
+                    member_data.get('full_member_date', ''),
                     member_id
                 ))
                 conn.commit()
@@ -462,6 +550,8 @@ class DatabaseManager:
                             mission_eligible = ?,
                             member_status = ?,
                             member_role = ?,
+                            candidacy_date = ?,
+                            full_member_date = ?,
                             updated_at = CURRENT_TIMESTAMP
                         WHERE id = ?
                     ''', (
@@ -474,8 +564,10 @@ class DatabaseManager:
                         member_data.get('emergency_contact_phone', ''),
                         member_data.get('ham_callsign', ''),
                         1 if member_data.get('mission_eligible', False) else 0,
-                        member_data.get('member_status', 'Member'),
+                        member_data.get('member_status', 'Full Member'),
                         member_data.get('member_role', 'None'),
+                        member_data.get('candidacy_date', ''),
+                        member_data.get('full_member_date', ''),
                         member_id
                     ))
                     conn.commit()
@@ -486,8 +578,9 @@ class DatabaseManager:
                         INSERT INTO members (
                             first_name, last_name, address, cell_phone, home_phone,
                             email, alternate_email, emergency_contact_name,
-                            emergency_contact_phone, ham_callsign, mission_eligible, member_status, member_role
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            emergency_contact_phone, ham_callsign, mission_eligible,
+                            member_status, member_role, candidacy_date, full_member_date
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ''', (
                         first_name,
                         last_name,
@@ -500,8 +593,10 @@ class DatabaseManager:
                         member_data.get('emergency_contact_phone', ''),
                         member_data.get('ham_callsign', ''),
                         1 if member_data.get('mission_eligible', False) else 0,
-                        member_data.get('member_status', 'Member'),
-                        member_data.get('member_role', 'None')
+                        member_data.get('member_status', 'Full Member'),
+                        member_data.get('member_role', 'None'),
+                        member_data.get('candidacy_date', ''),
+                        member_data.get('full_member_date', '')
                     ))
                     member_id = cursor.lastrowid
                     conn.commit()
@@ -525,15 +620,27 @@ class DatabaseManager:
         try:
             conn = self._get_connection()
             cursor = conn.cursor()
-            
+
             for cert_name, date_completed in certifications.items():
                 cursor.execute('''
                     INSERT INTO certifications (member_id, certification_name, date_completed)
                     VALUES (?, ?, ?)
-                    ON CONFLICT(member_id, certification_name) 
+                    ON CONFLICT(member_id, certification_name)
                     DO UPDATE SET date_completed = excluded.date_completed
                 ''', (member_id, cert_name, date_completed))
-                
+
+                # Keep legacy columns in sync for the members-list status_date column
+                if cert_name == 'Candidate':
+                    cursor.execute(
+                        "UPDATE members SET candidacy_date = ? WHERE id = ?",
+                        (date_completed, member_id)
+                    )
+                elif cert_name == 'Full Member':
+                    cursor.execute(
+                        "UPDATE members SET full_member_date = ? WHERE id = ?",
+                        (date_completed, member_id)
+                    )
+
             conn.commit()
         except sqlite3.Error as e:
             print(f"Error saving certifications: {e}")
@@ -589,12 +696,14 @@ class DatabaseManager:
             if row:
                 member = dict(row)
                 member['mission_eligible'] = bool(member['mission_eligible'])
-                # Ensure member_status has a default value
                 if 'member_status' not in member or member['member_status'] is None:
-                    member['member_status'] = 'Member'
-                # Ensure member_role has a default value
+                    member['member_status'] = 'Full Member'
                 if 'member_role' not in member or member['member_role'] is None:
                     member['member_role'] = 'None'
+                if 'candidacy_date' not in member or member['candidacy_date'] is None:
+                    member['candidacy_date'] = ''
+                if 'full_member_date' not in member or member['full_member_date'] is None:
+                    member['full_member_date'] = ''
                 member['certifications'] = self._get_member_certifications(member_id)
                 return member
             return None
@@ -626,12 +735,14 @@ class DatabaseManager:
             if row:
                 member = dict(row)
                 member['mission_eligible'] = bool(member['mission_eligible'])
-                # Ensure member_status has a default value
                 if 'member_status' not in member or member['member_status'] is None:
-                    member['member_status'] = 'Member'
-                # Ensure member_role has a default value
+                    member['member_status'] = 'Full Member'
                 if 'member_role' not in member or member['member_role'] is None:
                     member['member_role'] = 'None'
+                if 'candidacy_date' not in member or member['candidacy_date'] is None:
+                    member['candidacy_date'] = ''
+                if 'full_member_date' not in member or member['full_member_date'] is None:
+                    member['full_member_date'] = ''
                 member['certifications'] = self._get_member_certifications(member['id'])
                 return member
             return None
@@ -679,12 +790,14 @@ class DatabaseManager:
             for row in cursor.fetchall():
                 member = dict(row)
                 member['mission_eligible'] = bool(member['mission_eligible'])
-                # Ensure member_status has a default value
                 if 'member_status' not in member or member['member_status'] is None:
-                    member['member_status'] = 'Member'
-                # Ensure member_role has a default value
+                    member['member_status'] = 'Full Member'
                 if 'member_role' not in member or member['member_role'] is None:
                     member['member_role'] = 'None'
+                if 'candidacy_date' not in member or member['candidacy_date'] is None:
+                    member['candidacy_date'] = ''
+                if 'full_member_date' not in member or member['full_member_date'] is None:
+                    member['full_member_date'] = ''
                 member['certifications'] = self._get_member_certifications(member['id'])
                 members.append(member)
                 
@@ -694,6 +807,107 @@ class DatabaseManager:
             print(f"Error getting all members: {e}")
             return []
             
+    # ============================================================
+    # Dog Operations
+    # ============================================================
+
+    def save_dog(self, dog_data: Dict) -> Tuple[bool, int, str]:
+        """Save a dog (insert or update)."""
+        try:
+            conn = self._get_connection()
+            cursor = conn.cursor()
+
+            dog_id = dog_data.get('id', -1)
+            name = dog_data.get('name', '').strip()
+            handler_id = dog_data.get('handler_id')
+            if not handler_id or handler_id <= 0:
+                handler_id = None
+
+            if not name:
+                return False, -1, "Dog name is required"
+
+            vals = (
+                name,
+                handler_id,
+                dog_data.get('suitability_test', ''),
+                dog_data.get('benchmark_i', ''),
+                dog_data.get('benchmark_ii', ''),
+                dog_data.get('mock_certification', ''),
+                dog_data.get('certification', ''),
+            )
+
+            if dog_id > 0:
+                cursor.execute('''
+                    UPDATE dogs SET
+                        name=?, handler_id=?,
+                        suitability_test=?, benchmark_i=?, benchmark_ii=?,
+                        mock_certification=?, certification=?,
+                        updated_at=CURRENT_TIMESTAMP
+                    WHERE id=?
+                ''', vals + (dog_id,))
+                conn.commit()
+                return True, dog_id, "Dog updated successfully"
+            else:
+                cursor.execute('''
+                    INSERT INTO dogs
+                        (name, handler_id, suitability_test, benchmark_i, benchmark_ii,
+                         mock_certification, certification)
+                    VALUES (?,?,?,?,?,?,?)
+                ''', vals)
+                dog_id = cursor.lastrowid
+                conn.commit()
+                return True, dog_id, "Dog added successfully"
+
+        except sqlite3.Error as e:
+            return False, -1, f"Database error: {e}"
+
+    def delete_dog(self, dog_id: int) -> Tuple[bool, str]:
+        """Delete a dog by ID."""
+        try:
+            conn = self._get_connection()
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM dogs WHERE id=?", (dog_id,))
+            conn.commit()
+            return (True, "Dog deleted successfully") if cursor.rowcount > 0 \
+                else (False, "Dog not found")
+        except sqlite3.Error as e:
+            return False, f"Database error: {e}"
+
+    def get_dog(self, dog_id: int) -> Optional[Dict]:
+        """Get a dog by ID, including handler name."""
+        try:
+            conn = self._get_connection()
+            cursor = conn.cursor()
+            cursor.execute('''
+                SELECT d.*,
+                       COALESCE(m.first_name || ' ' || m.last_name, '') AS handler_name
+                FROM dogs d
+                LEFT JOIN members m ON d.handler_id = m.id
+                WHERE d.id=?
+            ''', (dog_id,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+        except sqlite3.Error as e:
+            print(f"Error getting dog: {e}")
+            return None
+
+    def get_all_dogs(self) -> List[Dict]:
+        """Get all dogs with handler names, sorted by handler then dog name."""
+        try:
+            conn = self._get_connection()
+            cursor = conn.cursor()
+            cursor.execute('''
+                SELECT d.*,
+                       COALESCE(m.last_name || ', ' || m.first_name, '') AS handler_name
+                FROM dogs d
+                LEFT JOIN members m ON d.handler_id = m.id
+                ORDER BY m.last_name, m.first_name, d.name
+            ''')
+            return [dict(row) for row in cursor.fetchall()]
+        except sqlite3.Error as e:
+            print(f"Error getting dogs: {e}")
+            return []
+
     def get_unique_last_names(self) -> List[str]:
         """Get unique last names for the combobox.
         
@@ -1127,7 +1341,7 @@ class DatabaseManager:
                 member_id = row[0]
                 # Commented out weekend_count as per requirements
                 # weekend_count = self.get_weekend_attendance_count(member_id)
-                member_status = row[3] if row[3] else 'Member'
+                member_status = row[3] if row[3] else 'Full Member'
                 results.append({
                     'id': member_id,
                     'first_name': row[1],
@@ -1369,7 +1583,7 @@ class DatabaseManager:
                     member.get("emergency_contact_phone", ""),
                     member.get("ham_callsign", ""),
                     member.get("mission_eligible", 0),
-                    member.get("member_status", "Member")
+                    member.get("member_status", "Full Member")
                 ))
                 new_id = cursor.lastrowid
                 member_id_map[old_id] = new_id

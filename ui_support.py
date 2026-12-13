@@ -192,6 +192,10 @@ def _app_dir() -> str:
 
 _CERTIFICATIONS_JSON = os.path.join(_app_dir(), "certifications.json")
 
+# Fixed membership milestone rows always shown at the top of the cert tree.
+# Not stored in certifications.json and not editable from the Setup tab.
+MEMBERSHIP_CERTS = ["Pre-Candidate", "Candidate", "Full Member"]
+
 _DEFAULT_CERTIFICATIONS = [
     "Pack Check",
     "On-line Base Medical",
@@ -292,7 +296,7 @@ def get_member_statuses() -> List[str]:
     Returns:
         List of member status names
     """
-    return ["Member", "Candidate", "Affiliate", "Pre-Candidate"]
+    return ["Full Member", "Candidate", "Affiliate", "Pre-Candidate"]
 
 
 def get_member_roles() -> List[str]:
@@ -301,7 +305,7 @@ def get_member_roles() -> List[str]:
     Returns:
         List of member role names
     """
-    return ["Canine Handler", "Field Support", "Base Support", "Provisional Field Support", "None"]
+    return ["Canine Handler", "Field Support", "Base Support", "Provisional Field Support"]
 
 
 def get_status_sort_order(status: str) -> int:
@@ -316,7 +320,7 @@ def get_status_sort_order(status: str) -> int:
         Sort order integer (0=Member, 1=Candidate, 2=Affiliate, 3=Pre-Candidate, 4=unknown)
     """
     status_order = {
-        "Member": 0,
+        "Full Member": 0,
         "Candidate": 1,
         "Affiliate": 2,
         "Pre-Candidate": 3
@@ -356,13 +360,13 @@ def sort_members_by_status_then_name(members: List[Dict], sort_by_first: bool = 
     """
     if sort_by_first:
         return sorted(members, key=lambda x: (
-            get_status_sort_order(x.get("member_status", "Member")),
+            get_status_sort_order(x.get("member_status", "Full Member")),
             x.get("first_name", "").lower(),
             x.get("last_name", "").lower()
         ))
     else:
         return sorted(members, key=lambda x: (
-            get_status_sort_order(x.get("member_status", "Member")),
+            get_status_sort_order(x.get("member_status", "Full Member")),
             x.get("last_name", "").lower(),
             x.get("first_name", "").lower()
         ))

@@ -80,7 +80,21 @@ class TrainingTrackerApp:
         
         # Flag to prevent duplicate name warning while loading member data
         self._loading_member_data = False
-        
+
+        # Flag tracking unsaved edits on the Demographics tab
+        self._demographics_dirty = False
+
+        # Flag to prevent duplicate/dirty triggers while loading dog data
+        self._loading_dog_data = False
+
+        # Flag tracking unsaved edits on the Canine tab
+        self._canine_dirty = False
+
+        # Guard: True when an existing dog is loaded — first edit triggers "modify or new?" prompt
+        self._dog_guard_active = False
+        self._saved_handler_display = ""
+        self._saved_handler_id = -1
+
         # Flag to prevent session type change dialog while loading session data
         self._loading_session_data = False
         
@@ -92,6 +106,10 @@ class TrainingTrackerApp:
         
         # Create the main notebook (tab container)
         self._create_notebook()
+
+        # Wire up dirty tracking for the Demographics and Canine tabs
+        self._setup_demographics_dirty_traces()
+        self._setup_canine_dirty_traces()
         
     def _create_scrollable_container(self):
         """Create the scrollable outer container for the entire application."""
@@ -187,16 +205,19 @@ class TrainingTrackerApp:
         self.setup_tab = ttk.Frame(self.notebook)
         self.demographics_tab = ttk.Frame(self.notebook)
         self.training_sessions_tab = ttk.Frame(self.notebook)
-        
+        self.canine_tab = ttk.Frame(self.notebook)
+
         # Add tabs to notebook
         self.notebook.add(self.setup_tab, text="Setup")
         self.notebook.add(self.demographics_tab, text="Demographics")
         self.notebook.add(self.training_sessions_tab, text="Sessions")
-        
+        self.notebook.add(self.canine_tab, text="Canine")
+
         # Build each tab
         self._build_setup_tab()
         self._build_demographics_tab()
         self._build_training_sessions_tab()
+        self._build_canine_tab()
         
         # Track current tab for change detection
         self.current_tab_index = 0
@@ -210,13 +231,99 @@ class TrainingTrackerApp:
         # Bind window close to save config
         self.root.protocol("WM_DELETE_WINDOW", self._on_closing)
         
+    def _setup_demographics_dirty_traces(self):
+        """Attach StringVar/BooleanVar traces to mark the Demographics form dirty."""
+        def _mark(*_):
+            if not self._loading_member_data:
+                self._demographics_dirty = True
+
+        tracked_vars = [
+            self.vars.first_name, self.vars.last_name, self.vars.address,
+            self.vars.cell_phone, self.vars.home_phone, self.vars.email,
+            self.vars.alternate_email, self.vars.member_status,
+            self.vars.emergency_contact_name, self.vars.emergency_contact_phone,
+            self.vars.ham_callsign, self.vars.mission_eligible,
+        ] + list(self.vars.member_roles.values()) + list(self.vars.cert_dates.values())
+
+        for var in tracked_vars:
+            var.trace_add("write", _mark)
+
+    def _check_demographics_dirty(self) -> bool:
+        """Prompt to save unsaved demographics changes.
+
+        Returns:
+            True if it is safe to proceed (saved or discarded), False if cancelled.
+        """
+        if not self._demographics_dirty:
+            return True
+        # Form is empty — nothing to save; just clear the flag
+        if self._is_demographics_form_empty():
+            self._demographics_dirty = False
+            return True
+        answer = messagebox.askyesnocancel(
+            "Unsaved Changes",
+            "The demographics form has unsaved changes.\n\nSave before leaving?"
+        )
+        if answer is None:
+            return False  # Cancel — stay on the tab / don't close
+        if answer:
+            self._on_save_member()
+        self._demographics_dirty = False
+        return True
+
+    def _setup_canine_dirty_traces(self):
+        """Attach traces to Canine tab vars to mark the form dirty."""
+        def _mark(*_):
+            if not self._loading_dog_data:
+                self._canine_dirty = True
+
+        tracked = [
+            self.vars.dog_name,
+            self.vars.dog_handler_display,
+        ] + list(self.vars.dog_cert_dates.values())
+
+        for var in tracked:
+            var.trace_add("write", _mark)
+
+    def _check_canine_dirty(self) -> bool:
+        """Prompt to save unsaved Canine tab changes.
+
+        Returns:
+            True if safe to proceed, False if the user cancelled.
+        """
+        if not self._canine_dirty:
+            return True
+        if not self.vars.dog_name.get().strip():
+            self._canine_dirty = False
+            return True
+        answer = messagebox.askyesnocancel(
+            "Unsaved Changes",
+            "The canine form has unsaved changes.\n\nSave before leaving?"
+        )
+        if answer is None:
+            return False
+        if answer:
+            self._on_save_dog()
+        self._canine_dirty = False
+        return True
+
     def _on_tab_changed(self, event):
         """Handle tab change event.
-        
+
         Args:
             event: The tkinter event
         """
         new_tab_index = self.notebook.index(self.notebook.select())
+        demographics_tab_index = self.notebook.index(self.demographics_tab)
+        canine_tab_index = self.notebook.index(self.canine_tab)
+        if self.current_tab_index == demographics_tab_index and new_tab_index != demographics_tab_index:
+            if not self._check_demographics_dirty():
+                self.notebook.select(self.current_tab_index)
+                return
+        elif self.current_tab_index == canine_tab_index and new_tab_index != canine_tab_index:
+            if not self._check_canine_dirty():
+                self.notebook.select(self.current_tab_index)
+                return
         self.current_tab_index = new_tab_index
         
     def _get_current_session_data(self) -> dict:
@@ -317,6 +424,11 @@ class TrainingTrackerApp:
                 
     def _on_closing(self):
         """Handle window closing - create backup and save configuration."""
+        if not self._check_demographics_dirty():
+            return
+        if not self._check_canine_dirty():
+            return
+
         # Generate Excel participation file if folder is set and data was modified
         excel_folder = self.vars.excel_participation_folder.get()
         if self.db.database_exists() and excel_folder and self._modified_years:
@@ -687,7 +799,7 @@ class TrainingTrackerApp:
         status_indices = {'Member': [], 'Candidate': [], 'Affiliate': [], 'Pre-Candidate': []}
         
         for i, member in enumerate(sorted_members):
-            status = member.get('member_status', 'Member')
+            status = member.get('member_status', 'Full Member')
             display_name = f"{member.get('last_name', '')}, {member.get('first_name', '')} ({status})"
             listbox.insert(tk.END, display_name)
             member_map[display_name] = member
@@ -948,7 +1060,7 @@ class TrainingTrackerApp:
             # Group members by status
             members_by_status = {}
             for member in sorted_members:
-                status = member.get('member_status', 'Member')
+                status = member.get('member_status', 'Full Member')
                 if status not in members_by_status:
                     members_by_status[status] = []
                 members_by_status[status].append(member)
@@ -2583,55 +2695,37 @@ class TrainingTrackerApp:
         self.address_entry.pack(side=tk.LEFT)
         self.demographics_entry_widgets.append(self.address_entry)
         
-        # Row 3: Status radiobuttons (Member/Candidate/Affiliate/Pre-Candidate) and Mission Eligible checkbox
+        # Row 3: Mission Eligible checkbox only (status is auto-derived from cert dates)
         row3 = ttk.Frame(frame)
         row3.pack(fill=tk.X, pady=2)
-        
-        ttk.Label(row3, text="Status:", width=15).pack(side=tk.LEFT)
-        
-        # Status radiobuttons
-        self.status_radios = []
-        for status in ui_support.get_member_statuses():
-            rb = ttk.Radiobutton(
-                row3,
-                text=status,
-                variable=self.vars.member_status,
-                value=status,
-                command=self._on_member_status_changed
-            )
-            rb.pack(side=tk.LEFT, padx=5)
-            self.status_radios.append(rb)
-            self.demographics_entry_widgets.append(rb)
-        
-        # Mission Eligible checkbox (to the right of status radiobuttons)
+        self.status_radios = []  # kept empty; referenced by _update_demographics_entry_states
         self.mission_check = ttk.Checkbutton(
-            row3, 
+            row3,
             text="Mission Eligible",
             variable=self.vars.mission_eligible
         )
-        self.mission_check.pack(side=tk.LEFT, padx=20)
+        self.mission_check.pack(side=tk.LEFT)
         self.demographics_entry_widgets.append(self.mission_check)
         
         # Row 4: Role radiobuttons (Canine Handler, Field Support, Base Support, Provisional Field Support)
         row4 = ttk.Frame(frame)
         row4.pack(fill=tk.X, pady=2)
-        
+
         ttk.Label(row4, text="Role:", width=15).pack(side=tk.LEFT)
-        
-        # Role radiobuttons
-        self.role_radios = []
+
+        # Role checkboxes (multiple roles allowed)
+        self.role_checks = []
         for role in ui_support.get_member_roles():
-            rb = ttk.Radiobutton(
+            cb = ttk.Checkbutton(
                 row4,
                 text=role,
-                variable=self.vars.member_role,
-                value=role,
+                variable=self.vars.member_roles[role],
                 command=self._on_member_role_changed
             )
-            rb.pack(side=tk.LEFT, padx=5)
-            self.role_radios.append(rb)
-            self.demographics_entry_widgets.append(rb)
-        
+            cb.pack(side=tk.LEFT, padx=5)
+            self.role_checks.append(cb)
+            self.demographics_entry_widgets.append(cb)
+
     def _build_contact_info_section(self, parent):
         """Build the contact information section.
         
@@ -2756,23 +2850,33 @@ class TrainingTrackerApp:
         # Clear current items
         for item in self.cert_tree.get_children():
             self.cert_tree.delete(item)
-            
-        # Get certification types from database or use defaults
+
+        # Get user-defined certification types from database or use defaults
         if self.db.database_exists():
-            cert_names = self.db.get_certification_types()
+            user_cert_names = self.db.get_certification_types()
         else:
-            cert_names = ui_support.get_certification_row_names()
+            user_cert_names = ui_support.get_certification_row_names()
+
+        # Membership milestone rows always appear at the top; they are not in
+        # certification_types (not user-editable from the Setup tab).
+        all_names = ui_support.MEMBERSHIP_CERTS + [
+            n for n in user_cert_names if n not in ui_support.MEMBERSHIP_CERTS
+        ]
 
         # Keep vars.cert_dates in sync so newly added cert types get a StringVar
-        for name in cert_names:
+        for name in all_names:
             if name not in self.vars.cert_dates:
                 self.vars.cert_dates[name] = tk.StringVar()
 
-        # Add rows with alternating colors
-        for i, name in enumerate(cert_names):
-            tag = 'oddrow' if i % 2 else 'evenrow'
+        # Add rows — membership rows get a distinct background
+        self.cert_tree.tag_configure('membership_row', background='#dce8f5')
+        for i, name in enumerate(all_names):
+            if name in ui_support.MEMBERSHIP_CERTS:
+                tag = 'membership_row'
+            else:
+                tag = 'oddrow' if i % 2 else 'evenrow'
             self.cert_tree.insert("", tk.END, values=(name, ""), iid=f"cert_{i}", tags=(tag,))
-            
+
         # Update from current vars if editing a member
         self._update_cert_tree_from_vars()
         
@@ -2824,85 +2928,134 @@ class TrainingTrackerApp:
         # Date picker frame
         date_frame = ttk.Frame(popup)
         date_frame.pack(pady=10)
-        
-        # Use DateEntry if available, otherwise regular entry
+
+        # "Grandfathered" is a special non-date value — don't pass it to DateEntry
+        initial_date = current_date if current_date != "Grandfathered" else ""
+
         if ui_support.TKCALENDAR_AVAILABLE:
             from tkcalendar import DateEntry
-            date_var = tk.StringVar(value=current_date)
+            date_var = tk.StringVar(value=initial_date)
             date_entry = DateEntry(date_frame, textvariable=date_var, date_pattern='mm/dd/yyyy', width=12)
-            
-            # Set the date if current_date is valid
-            if current_date:
+            if initial_date:
                 try:
-                    parsed_date = datetime.strptime(current_date, "%m/%d/%Y")
-                    date_entry.set_date(parsed_date)
+                    date_entry.set_date(datetime.strptime(initial_date, "%m/%d/%Y"))
                 except ValueError:
                     pass
             date_entry.pack()
         else:
-            date_var = tk.StringVar(value=current_date)
+            date_var = tk.StringVar(value=initial_date)
             date_entry = ttk.Entry(date_frame, textvariable=date_var, width=15)
             date_entry.pack()
             ttk.Label(date_frame, text="(MM/DD/YYYY)").pack()
-        
+
         # Button frame
         btn_frame = ttk.Frame(popup)
         btn_frame.pack(pady=10)
-        
+
         def on_save():
             new_date = date_var.get().strip()
-            
-            # Validate date if provided
             if new_date:
                 is_valid, result = ui_support.validate_date(new_date)
                 if not is_valid:
                     messagebox.showwarning("Invalid Date", result)
                     return
                 new_date = result
-                
-            # Update treeview
+
+            # Warn if membership milestone dates are out of order
+            if new_date and cert_name in ui_support.MEMBERSHIP_CERTS:
+                _ORDER = ui_support.MEMBERSHIP_CERTS  # ["Pre-Candidate", "Candidate", "Full Member"]
+                idx = _ORDER.index(cert_name)
+                try:
+                    new_dt = datetime.strptime(new_date, "%m/%d/%Y")
+                    warnings = []
+                    if idx > 0:
+                        prev = _ORDER[idx - 1]
+                        prev_val = self.vars.cert_dates.get(prev, tk.StringVar()).get()
+                        if prev_val and prev_val != "Grandfathered":
+                            prev_dt = datetime.strptime(prev_val, "%m/%d/%Y")
+                            if new_dt < prev_dt:
+                                warnings.append(f"{cert_name} date is earlier than {prev} ({prev_val}).")
+                    if idx < len(_ORDER) - 1:
+                        nxt = _ORDER[idx + 1]
+                        nxt_val = self.vars.cert_dates.get(nxt, tk.StringVar()).get()
+                        if nxt_val and nxt_val != "Grandfathered":
+                            nxt_dt = datetime.strptime(nxt_val, "%m/%d/%Y")
+                            if new_dt > nxt_dt:
+                                warnings.append(f"{cert_name} date is later than {nxt} ({nxt_val}).")
+                    if warnings:
+                        msg = "\n".join(warnings) + "\n\nSave anyway?"
+                        if not messagebox.askyesno("Date Order Warning", msg):
+                            return
+                except ValueError:
+                    pass
+
             values = self.cert_tree.item(item_id, "values")
             self.cert_tree.item(item_id, values=(values[0], new_date))
-            
-            # Auto-save if member is selected
             self._auto_save_certification(values[0], new_date)
-            
             popup.destroy()
-            
+
+        def on_grandfathered():
+            values = self.cert_tree.item(item_id, "values")
+            self.cert_tree.item(item_id, values=(values[0], "Grandfathered"))
+            self._auto_save_certification(values[0], "Grandfathered")
+            popup.destroy()
+
         def on_delete():
-            # Clear the date
             values = self.cert_tree.item(item_id, "values")
             self.cert_tree.item(item_id, values=(values[0], ""))
-            
-            # Auto-save the empty date
             self._auto_save_certification(values[0], "")
-            
             popup.destroy()
-        
+
         ttk.Button(btn_frame, text="Save", command=on_save).pack(side=tk.LEFT, padx=5)
-        
-        # Show Delete button if there's an existing date, otherwise Cancel
+        ttk.Button(btn_frame, text="Grandfathered", command=on_grandfathered).pack(side=tk.LEFT, padx=5)
         if current_date:
             ttk.Button(btn_frame, text="Delete", command=on_delete).pack(side=tk.LEFT, padx=5)
         else:
             ttk.Button(btn_frame, text="Cancel", command=popup.destroy).pack(side=tk.LEFT, padx=5)
             
+    @staticmethod
+    def _derive_status_from_certs(certs: dict) -> str:
+        """Return the highest membership milestone that has a date."""
+        for milestone in reversed(ui_support.MEMBERSHIP_CERTS):  # Full Member → Candidate → Pre-Candidate
+            if certs.get(milestone, ""):
+                return milestone
+        return ""
+
     def _auto_save_certification(self, cert_name: str, date_value: str):
         """Auto-save a certification date if a member is selected.
-        
+
         Args:
             cert_name: Name of the certification
             date_value: Date value to save
         """
         member_id = self.vars.selected_member_id.get()
-        
+
         # Update the StringVar for this certification
         if cert_name in self.vars.cert_dates:
             self.vars.cert_dates[cert_name].set(date_value)
-        
+
         if member_id > 0 and self.db.database_exists():
-            # Update the certification in the database
             self.db._save_member_certifications(member_id, {cert_name: date_value})
+
+            # When a membership cert changes, re-derive member_status and persist it
+            if cert_name in ui_support.MEMBERSHIP_CERTS:
+                current_certs = {
+                    k: v.get() for k, v in self.vars.cert_dates.items()
+                    if k in ui_support.MEMBERSHIP_CERTS
+                }
+                new_status = self._derive_status_from_certs(current_certs)
+                self.vars.member_status.set(new_status)
+                try:
+                    conn = self.db._get_connection()
+                    conn.cursor().execute(
+                        "UPDATE members SET member_status=? WHERE id=?",
+                        (new_status, member_id)
+                    )
+                    conn.commit()
+                except Exception:
+                    pass
+                self.ui_state.members_list = self.db.get_all_members()
+                self._refresh_members_tree()
         
     def _build_demographics_buttons(self, parent):
         """Build the demographics action buttons.
@@ -2930,19 +3083,19 @@ class TrainingTrackerApp:
         frame.pack(fill=tk.X, padx=5, pady=5)
         
         # Create treeview with columns
-        columns = ("name", "callsign", "eligible", "cell_phone")
+        columns = ("name", "status", "status_date", "eligible")
         self.members_tree = ttk.Treeview(frame, columns=columns, show="headings", height=6)
-        
+
         # Configure columns
         self.members_tree.heading("name", text="Name")
-        self.members_tree.heading("callsign", text="Callsign")
+        self.members_tree.heading("status", text="Status")
+        self.members_tree.heading("status_date", text="Status Date")
         self.members_tree.heading("eligible", text="Mission Eligible")
-        self.members_tree.heading("cell_phone", text="Cell Phone")
-        
-        self.members_tree.column("name", width=200, anchor=tk.W)
-        self.members_tree.column("callsign", width=100, anchor=tk.CENTER)
+
+        self.members_tree.column("name", width=180, anchor=tk.W)
+        self.members_tree.column("status", width=110, anchor=tk.CENTER)
+        self.members_tree.column("status_date", width=100, anchor=tk.CENTER)
         self.members_tree.column("eligible", width=120, anchor=tk.CENTER)
-        self.members_tree.column("cell_phone", width=150, anchor=tk.CENTER)
         
         # Configure alternating row colors
         self.members_tree.tag_configure('oddrow', background='#f0f0f0')
@@ -2963,6 +3116,373 @@ class TrainingTrackerApp:
     # Training Sessions Tab
     # ============================================================
     
+    # ============================================================
+    # Canine Tab
+    # ============================================================
+
+    def _build_canine_tab(self):
+        """Build the Canine tab content."""
+        main_container = tk.Frame(self.canine_tab, bg='light green')
+        main_container.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+
+        # Dog info form
+        form_frame = ttk.LabelFrame(main_container, text="Dog Information", padding=10)
+        form_frame.pack(fill=tk.X, padx=5, pady=5)
+
+        row1 = ttk.Frame(form_frame)
+        row1.pack(fill=tk.X, pady=2)
+        ttk.Button(row1, text="New Dog", command=self._on_new_dog, width=10).pack(side=tk.LEFT, padx=(0, 10))
+        ttk.Label(row1, text="Handler:", width=10).pack(side=tk.LEFT)
+        self.dog_handler_combo = ttk.Combobox(row1, textvariable=self.vars.dog_handler_display,
+                                              width=28, state='readonly')
+        self.dog_handler_combo.pack(side=tk.LEFT, padx=(0, 20))
+        self.dog_handler_combo.bind("<<ComboboxSelected>>", self._on_dog_handler_selected)
+
+        ttk.Label(row1, text="Dog Name:", width=10).pack(side=tk.LEFT)
+        self.dog_name_entry = ttk.Entry(row1, textvariable=self.vars.dog_name, width=25)
+        self.dog_name_entry.pack(side=tk.LEFT)
+        self.dog_name_entry.bind("<KeyPress>", self._on_dog_name_key)
+
+        # Dogs list treeview
+        list_frame = ttk.LabelFrame(main_container, text="Dogs", padding=5)
+        list_frame.pack(fill=tk.X, padx=5, pady=5)
+
+        cols = ("dog_name", "handler")
+        self.dogs_tree = ttk.Treeview(list_frame, columns=cols, show="headings", height=5)
+        self.dogs_tree.heading("dog_name", text="Dog Name")
+        self.dogs_tree.heading("handler", text="Handler")
+        self.dogs_tree.column("dog_name", width=200, anchor=tk.W)
+        self.dogs_tree.column("handler", width=200, anchor=tk.W)
+        self.dogs_tree.tag_configure('oddrow', background='#f0f0f0')
+        self.dogs_tree.tag_configure('evenrow', background='white')
+
+        dogs_scroll = ttk.Scrollbar(list_frame, orient=tk.VERTICAL, command=self.dogs_tree.yview)
+        self.dogs_tree.configure(yscrollcommand=dogs_scroll.set)
+        self.dogs_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        dogs_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self.dogs_tree.bind("<<TreeviewSelect>>", self._on_dogs_tree_select)
+
+        # Certifications + buttons
+        cert_btn_frame = ttk.Frame(main_container)
+        cert_btn_frame.pack(fill=tk.X, padx=5, pady=5)
+
+        # Cert treeview
+        cert_frame = ttk.LabelFrame(cert_btn_frame, text="Certifications (double-click to edit)", padding=5)
+        cert_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 5))
+
+        dcols = ("certification", "date")
+        self.dog_cert_tree = ttk.Treeview(cert_frame, columns=dcols, show="headings", height=5)
+        self.dog_cert_tree.heading("certification", text="Certification")
+        self.dog_cert_tree.heading("date", text="Date Completed")
+        self.dog_cert_tree.column("certification", width=160, anchor=tk.W)
+        self.dog_cert_tree.column("date", width=120, anchor=tk.CENTER)
+        self.dog_cert_tree.tag_configure('oddrow', background='#f0f0f0')
+        self.dog_cert_tree.tag_configure('evenrow', background='white')
+        self.dog_cert_tree.pack(fill=tk.BOTH, expand=True)
+        self.dog_cert_tree.bind("<Double-1>", self._on_dog_cert_double_click)
+
+        # Populate fixed cert rows
+        for i, name in enumerate(self.vars.dog_cert_dates.keys()):
+            tag = 'oddrow' if i % 2 else 'evenrow'
+            self.dog_cert_tree.insert("", tk.END, values=(name, ""), iid=f"dcert_{i}", tags=(tag,))
+
+        # Buttons
+        btn_frame = ttk.LabelFrame(cert_btn_frame, text="Actions", padding=5)
+        btn_frame.pack(side=tk.LEFT, fill=tk.Y)
+
+        ttk.Button(btn_frame, text="Save Dog", command=self._on_save_dog, width=14).pack(pady=3)
+        ttk.Button(btn_frame, text="Delete Dog", command=self._on_delete_dog, width=14).pack(pady=3)
+        ttk.Button(btn_frame, text="New / Clear", command=self._on_clear_dog, width=14).pack(pady=3)
+
+        # Populate handler combobox
+        self._refresh_dog_handler_combobox()
+
+    def _refresh_dog_handler_combobox(self):
+        """Refresh the handler combobox with current members."""
+        if not self.db.database_exists():
+            return
+        members = self.db.get_all_members()
+        # Build "Last, First" display list and id map
+        self._dog_handler_map = {}  # display string -> member_id
+        display_list = []
+        for m in members:
+            display = f"{m['last_name']}, {m['first_name']}"
+            self._dog_handler_map[display] = m['id']
+            display_list.append(display)
+        self.dog_handler_combo['values'] = display_list
+
+    def _on_dog_handler_selected(self, event):
+        display = self.vars.dog_handler_display.get()
+        mid = getattr(self, '_dog_handler_map', {}).get(display, -1)
+        if self._dog_guard_active:
+            answer = messagebox.askyesnocancel(
+                "Change Handler",
+                "An existing dog is loaded.\n\nYes = edit this dog's handler\nNo = start a new dog with this handler\nCancel = revert",
+                parent=self.root
+            )
+            if answer is None:  # Cancel
+                self.vars.dog_handler_display.set(self._saved_handler_display)
+                self.vars.dog_handler_id.set(self._saved_handler_id)
+                return
+            elif not answer:  # No — new dog
+                self._dog_guard_active = False
+                self._loading_dog_data = True
+                self.vars.clear_dog()
+                self._update_dog_cert_tree()
+                self._loading_dog_data = False
+                self._canine_dirty = False
+                self.vars.dog_handler_display.set(display)
+                self.vars.dog_handler_id.set(mid)
+                return
+            # Yes — fall through to update handler on existing dog
+            self._saved_handler_display = display
+            self._saved_handler_id = mid
+        self.vars.dog_handler_id.set(mid)
+
+    def _refresh_dogs_tree(self):
+        """Refresh the dogs list treeview."""
+        for item in self.dogs_tree.get_children():
+            self.dogs_tree.delete(item)
+        if not self.db.database_exists():
+            return
+        dogs = self.db.get_all_dogs()
+        for i, dog in enumerate(dogs):
+            tag = 'oddrow' if i % 2 else 'evenrow'
+            self.dogs_tree.insert("", tk.END,
+                values=(dog.get('name', ''), dog.get('handler_name', '')),
+                iid=str(dog['id']), tags=(tag,))
+
+    def _on_dogs_tree_select(self, event):
+        sel = self.dogs_tree.selection()
+        if not sel:
+            return
+        dog_id = int(sel[0])
+        dog = self.db.get_dog(dog_id)
+        if dog:
+            self._load_dog_data(dog)
+
+    def _load_dog_data(self, dog: dict):
+        self._loading_dog_data = True
+        self.vars.selected_dog_id.set(dog.get('id', -1))
+        self.vars.dog_name.set(dog.get('name', ''))
+        handler_id = dog.get('handler_id')
+        self.vars.dog_handler_id.set(handler_id if handler_id else -1)
+        handler_display = ''
+        for display, mid in getattr(self, '_dog_handler_map', {}).items():
+            if mid == handler_id:
+                handler_display = display
+                break
+        self.vars.dog_handler_display.set(handler_display)
+        self._saved_handler_display = handler_display
+        self._saved_handler_id = handler_id if handler_id else -1
+        cert_map = {
+            "Suitability Test": dog.get('suitability_test', '') or '',
+            "Benchmark I":      dog.get('benchmark_i', '') or '',
+            "Benchmark II":     dog.get('benchmark_ii', '') or '',
+            "Mock Certification": dog.get('mock_certification', '') or '',
+            "Certification":    dog.get('certification', '') or '',
+        }
+        for name, var in self.vars.dog_cert_dates.items():
+            var.set(cert_map.get(name, ''))
+        self._update_dog_cert_tree()
+        self._loading_dog_data = False
+        self._canine_dirty = False
+        self._dog_guard_active = True
+
+    def _update_dog_cert_tree(self):
+        """Sync cert treeview rows from vars."""
+        for item in self.dog_cert_tree.get_children():
+            values = self.dog_cert_tree.item(item, "values")
+            if values:
+                cert_name = values[0]
+                date_val = self.vars.dog_cert_dates.get(cert_name)
+                self.dog_cert_tree.item(item, values=(cert_name, date_val.get() if date_val else ""))
+
+    def _on_dog_cert_double_click(self, event):
+        region = self.dog_cert_tree.identify("region", event.x, event.y)
+        if region != "cell":
+            return
+        item = self.dog_cert_tree.identify_row(event.y)
+        if not item:
+            return
+        values = self.dog_cert_tree.item(item, "values")
+        cert_name = values[0]
+        current_date = values[1] if len(values) > 1 else ""
+        self._show_dog_cert_popup(item, cert_name, current_date)
+
+    def _show_dog_cert_popup(self, item_id: str, cert_name: str, current_date: str):
+        popup = tk.Toplevel(self.root)
+        popup.title(f"Edit: {cert_name}")
+        popup.geometry("320x170")
+        popup.transient(self.root)
+        popup.grab_set()
+        popup.geometry(f"+{self.root.winfo_x() + 200}+{self.root.winfo_y() + 200}")
+
+        ttk.Label(popup, text=f"Date Completed for:\n{cert_name}").pack(pady=(10, 5))
+
+        date_frame = ttk.Frame(popup)
+        date_frame.pack(pady=5)
+
+        if ui_support.TKCALENDAR_AVAILABLE:
+            from tkcalendar import DateEntry
+            date_var = tk.StringVar(value=current_date if current_date != "Grandfathered" else "")
+            date_entry = DateEntry(date_frame, textvariable=date_var, date_pattern='mm/dd/yyyy', width=12)
+            if current_date and current_date != "Grandfathered":
+                try:
+                    date_entry.set_date(datetime.strptime(current_date, "%m/%d/%Y"))
+                except ValueError:
+                    pass
+            date_entry.pack()
+        else:
+            date_var = tk.StringVar(value=current_date if current_date != "Grandfathered" else "")
+            date_entry = ttk.Entry(date_frame, textvariable=date_var, width=15)
+            date_entry.pack()
+            ttk.Label(date_frame, text="(MM/DD/YYYY)").pack()
+
+        btn_frame = ttk.Frame(popup)
+        btn_frame.pack(pady=8)
+
+        def on_save():
+            new_date = date_var.get().strip()
+            if new_date:
+                is_valid, result = ui_support.validate_date(new_date)
+                if not is_valid:
+                    messagebox.showwarning("Invalid Date", result)
+                    return
+                new_date = result
+            self.dog_cert_tree.item(item_id, values=(cert_name, new_date))
+            var = self.vars.dog_cert_dates.get(cert_name)
+            if var:
+                var.set(new_date)
+            self._auto_save_dog_cert()
+            popup.destroy()
+
+        def on_grandfathered():
+            self.dog_cert_tree.item(item_id, values=(cert_name, "Grandfathered"))
+            var = self.vars.dog_cert_dates.get(cert_name)
+            if var:
+                var.set("Grandfathered")
+            self._auto_save_dog_cert()
+            popup.destroy()
+
+        def on_delete():
+            self.dog_cert_tree.item(item_id, values=(cert_name, ""))
+            var = self.vars.dog_cert_dates.get(cert_name)
+            if var:
+                var.set("")
+            self._auto_save_dog_cert()
+            popup.destroy()
+
+        ttk.Button(btn_frame, text="Save", command=on_save).pack(side=tk.LEFT, padx=4)
+        ttk.Button(btn_frame, text="Grandfathered", command=on_grandfathered).pack(side=tk.LEFT, padx=4)
+        if current_date:
+            ttk.Button(btn_frame, text="Delete", command=on_delete).pack(side=tk.LEFT, padx=4)
+        else:
+            ttk.Button(btn_frame, text="Cancel", command=popup.destroy).pack(side=tk.LEFT, padx=4)
+
+    def _auto_save_dog_cert(self):
+        """Save the current dog record if one is selected."""
+        dog_id = self.vars.selected_dog_id.get()
+        if dog_id > 0 and self.db.database_exists():
+            self._save_dog_to_db(dog_id)
+            self._canine_dirty = False  # whole record just persisted
+
+    def _build_dog_data_dict(self, dog_id: int = -1) -> dict:
+        db_key_map = {
+            "Suitability Test": "suitability_test",
+            "Benchmark I": "benchmark_i",
+            "Benchmark II": "benchmark_ii",
+            "Mock Certification": "mock_certification",
+            "Certification": "certification",
+        }
+        data = {
+            'id': dog_id,
+            'name': self.vars.dog_name.get().strip(),
+            'handler_id': self.vars.dog_handler_id.get(),
+        }
+        for cert_name, col in db_key_map.items():
+            var = self.vars.dog_cert_dates.get(cert_name)
+            data[col] = var.get() if var else ''
+        return data
+
+    def _save_dog_to_db(self, dog_id: int):
+        data = self._build_dog_data_dict(dog_id)
+        self.db.save_dog(data)
+
+    def _on_save_dog(self):
+        if not self.db.database_exists():
+            messagebox.showwarning("Save Dog", "Please initialize the database first (Setup tab).")
+            return
+        if not self.vars.dog_name.get().strip():
+            messagebox.showwarning("Save Dog", "Dog name is required.")
+            return
+        dog_id = self.vars.selected_dog_id.get()
+        data = self._build_dog_data_dict(dog_id)
+        success, new_id, message = self.db.save_dog(data)
+        if success:
+            self.vars.selected_dog_id.set(new_id)
+            self._refresh_dogs_tree()
+            self._canine_dirty = False
+            messagebox.showinfo("Save Dog", message)
+        else:
+            messagebox.showerror("Save Dog", message)
+
+    def _on_delete_dog(self):
+        dog_id = self.vars.selected_dog_id.get()
+        if dog_id <= 0:
+            messagebox.showwarning("Delete Dog", "No dog selected.")
+            return
+        dog_name = self.vars.dog_name.get()
+        if not messagebox.askyesno("Delete Dog", f"Delete '{dog_name}'?"):
+            return
+        success, message = self.db.delete_dog(dog_id)
+        if success:
+            self._on_clear_dog()
+            self._refresh_dogs_tree()
+        else:
+            messagebox.showerror("Delete Dog", message)
+
+    def _on_new_dog(self):
+        if not self._check_canine_dirty():
+            return
+        self._loading_dog_data = True
+        self.vars.clear_dog()
+        self._update_dog_cert_tree()
+        self._loading_dog_data = False
+        self._canine_dirty = False
+        self._dog_guard_active = False
+        self._saved_handler_display = ""
+        self._saved_handler_id = -1
+
+    def _on_dog_name_key(self, event):
+        if not self._dog_guard_active:
+            return
+        if not event.char or not event.char.isprintable():
+            return
+        answer = messagebox.askyesnocancel(
+            "Edit Dog Name",
+            "An existing dog is loaded.\n\nYes = edit this dog's name\nNo = start a new dog\nCancel = cancel",
+            parent=self.root
+        )
+        if answer is None:  # Cancel
+            return "break"
+        elif not answer:  # No — new dog
+            self._on_new_dog()
+            self.dog_name_entry.insert(tk.END, event.char)
+            return "break"
+        # Yes — allow edit, disable guard so subsequent keypresses go through
+        self._dog_guard_active = False
+
+    def _on_clear_dog(self):
+        self._loading_dog_data = True
+        self.vars.clear_dog()
+        self._update_dog_cert_tree()
+        self._loading_dog_data = False
+        self._canine_dirty = False
+        self._dog_guard_active = False
+        self._saved_handler_display = ""
+        self._saved_handler_id = -1
+
     def _build_training_sessions_tab(self):
         """Build the Training Sessions tab content."""
         main_container = tk.Frame(self.training_sessions_tab, bg='light green')
@@ -3172,6 +3692,7 @@ class TrainingTrackerApp:
             except:
                 pass
     
+
     def _on_name_field_changed(self, *args):
         """Handle changes to first or last name fields."""
         self._update_demographics_entry_states()
@@ -3219,48 +3740,26 @@ class TrainingTrackerApp:
         enable = bool(first_name and last_name)
         state = tk.NORMAL if enable else tk.DISABLED
         
-        # Clear member_status when disabling so no radiobutton is selected
+        # Clear roles when form is disabled (names empty)
         if not enable:
-            self.vars.member_status.set("")
-            self.vars.member_role.set("None")
-        
-        # Update all entry widgets in demographics (except name fields and role radiobuttons)
-        # Role radiobuttons need special handling based on status
+            for var in self.vars.member_roles.values():
+                var.set(False)
+
+        # Update all non-role entry widgets
         for widget in self.demographics_entry_widgets:
-            # Skip role radiobuttons - they'll be handled separately
-            if widget in self.role_radios:
+            if widget in self.role_checks:
                 continue
             try:
                 widget.configure(state=state)
             except tk.TclError:
                 pass
-        
-        # Handle role radiobuttons based on status
-        status = self.vars.member_status.get()
-        if enable:
-            # Names are filled, check status
-            if status in ("Affiliate", "Pre-Candidate"):
-                # Disable role radiobuttons for Affiliate and Pre-Candidate
-                self.vars.member_role.set("None")
-                for rb in self.role_radios:
-                    try:
-                        rb.configure(state=tk.DISABLED)
-                    except tk.TclError:
-                        pass
-            else:
-                # Enable role radiobuttons for Member and Candidate (or empty status)
-                for rb in self.role_radios:
-                    try:
-                        rb.configure(state=tk.NORMAL)
-                    except tk.TclError:
-                        pass
-        else:
-            # Names are empty, disable all role radiobuttons
-            for rb in self.role_radios:
-                try:
-                    rb.configure(state=tk.DISABLED)
-                except tk.TclError:
-                    pass
+
+        # Role checkboxes follow the same enable/disable
+        for cb in self.role_checks:
+            try:
+                cb.configure(state=state)
+            except tk.TclError:
+                pass
                 
         # Also disable/enable the certifications treeview
         if self.cert_tree:
@@ -3308,57 +3807,15 @@ class TrainingTrackerApp:
             return False
         return True
     
-    def _on_member_status_changed(self):
-        """Handle member status radiobutton change.
-        
-        Auto-saves the status if a member is currently being edited.
-        Disables role radiobuttons and sets to 'None' for Affiliate and Pre-Candidate.
-        """
-        member_id = self.vars.selected_member_id.get()
-        status = self.vars.member_status.get()
-        
-        # Disable role radiobuttons and set to 'None' for Affiliate and Pre-Candidate
-        if status in ("Affiliate", "Pre-Candidate"):
-            self.vars.member_role.set("None")
-            for rb in self.role_radios:
-                try:
-                    rb.configure(state=tk.DISABLED)
-                except tk.TclError:
-                    pass
-        else:
-            # Enable role radiobuttons for Member and Candidate
-            for rb in self.role_radios:
-                try:
-                    rb.configure(state=tk.NORMAL)
-                except tk.TclError:
-                    pass
-        
-        if member_id > 0 and self.db.database_exists():
-            # Auto-save the status change
-            member = self.db.get_member(member_id)
-            if member:
-                member['member_status'] = status
-                # Also save the role (which will be 'None' for Affiliate/Pre-Candidate)
-                member['member_role'] = self.vars.member_role.get()
-                self.db.save_member(member)
-                
-                # Refresh the members list and attendance tree to show updated status
-                self.ui_state.members_list = self.db.get_all_members()
-                self._refresh_members_tree()
-                self._refresh_attendance_tree()
-                
     def _on_member_role_changed(self):
-        """Handle member role radiobutton change.
-        
-        Auto-saves the role if a member is currently being edited.
-        """
+        """Auto-save role checkboxes when any checkbox changes."""
+        if self._loading_member_data:
+            return
         member_id = self.vars.selected_member_id.get()
-        
         if member_id > 0 and self.db.database_exists():
-            # Auto-save the role change
             member = self.db.get_member(member_id)
             if member:
-                member['member_role'] = self.vars.member_role.get()
+                member['member_role'] = self.vars.get_member_role()
                 self.db.save_member(member)
                 
     def _on_new_member(self):
@@ -3370,11 +3827,14 @@ class TrainingTrackerApp:
                                        "Any unsaved changes will be lost."):
                 return
             
+        self._loading_member_data = True
         self.vars.clear_demographics()
         self._update_cert_tree_from_vars()
         self.ui_state.is_editing_member = False
         self._update_demographics_entry_states()
-        
+        self._loading_member_data = False
+        self._demographics_dirty = False
+
     def _on_save_member(self):
         """Handle Save Member button click."""
         # Collect form data
@@ -3400,6 +3860,7 @@ class TrainingTrackerApp:
             return
             
         # Prepare full member data (title case for names)
+        certifications = self._get_certifications_from_tree()
         member_data = {
             'id': self.vars.selected_member_id.get(),
             'first_name': self.vars.first_name.get().strip().title(),
@@ -3413,9 +3874,9 @@ class TrainingTrackerApp:
             'emergency_contact_phone': self.vars.emergency_contact_phone.get().strip(),
             'ham_callsign': self.vars.ham_callsign.get().strip(),
             'mission_eligible': self.vars.mission_eligible.get(),
-            'member_status': self.vars.member_status.get(),
-            'member_role': self.vars.member_role.get(),
-            'certifications': self._get_certifications_from_tree(),
+            'member_status': self._derive_status_from_certs(certifications),
+            'member_role': self.vars.get_member_role(),
+            'certifications': certifications,
         }
         
         # Update the UI fields to show the title case
@@ -3441,10 +3902,13 @@ class TrainingTrackerApp:
             self._refresh_attendance_tree()
             
             # Clear form for new member entry (Save implies New)
+            self._loading_member_data = True
             self.vars.clear_demographics()
             self._update_cert_tree_from_vars()
             self.ui_state.is_editing_member = False
             self._update_demographics_entry_states()
+            self._loading_member_data = False
+            self._demographics_dirty = False
         else:
             messagebox.showerror("Save Member", message)
             
@@ -3541,11 +4005,14 @@ class TrainingTrackerApp:
                                        "Any unsaved changes will be lost."):
                 return
             
+        self._loading_member_data = True
         self.vars.clear_demographics()
         self._update_cert_tree_from_vars()
         self.ui_state.is_editing_member = False
         self._update_demographics_entry_states()
-        
+        self._loading_member_data = False
+        self._demographics_dirty = False
+
     def _on_generate_cert_matrix_pdf(self):
         """Generate a certification matrix PDF with vertical column headers."""
         if not self.db.database_exists():
@@ -3729,7 +4196,7 @@ class TrainingTrackerApp:
             # Group members by status
             members_by_status = {}
             for member in members:
-                status = member.get('member_status', 'Member')
+                status = member.get('member_status', 'Full Member')
                 if status not in members_by_status:
                     members_by_status[status] = []
                 members_by_status[status].append(member)
@@ -3894,18 +4361,19 @@ class TrainingTrackerApp:
         self.vars.emergency_contact_phone.set(member.get("emergency_contact_phone", ""))
         self.vars.ham_callsign.set(member.get("ham_callsign", ""))
         self.vars.mission_eligible.set(member.get("mission_eligible", False))
-        self.vars.member_status.set(member.get("member_status", "Member"))
-        self.vars.member_role.set(member.get("member_role", "None"))
+        self.vars.set_member_role(member.get("member_role", ""))
         self.vars.selected_member_id.set(member.get("id", -1))
-        
-        # Load certification dates
+
+        # Load certification dates, then derive status from them
         certs = member.get("certifications", {})
         self.vars.set_certification_dates_from_dict(certs)
+        self.vars.member_status.set(self._derive_status_from_certs(certs))
         self._update_cert_tree_from_vars()
         
         self.ui_state.is_editing_member = True
         self._loading_member_data = False
-        
+        self._demographics_dirty = False
+
         # Update entry states (should be enabled now that name is filled)
         self._update_demographics_entry_states()
         
@@ -3921,7 +4389,9 @@ class TrainingTrackerApp:
             ), key=str.lower)
         
         self.last_name_combo['values'] = last_names
-        
+        self._refresh_dog_handler_combobox()
+        self._refresh_dogs_tree()
+
     def _refresh_members_tree(self):
         """Refresh the members treeview from current data."""
         # Clear current items
@@ -3934,13 +4404,14 @@ class TrainingTrackerApp:
                 member.get("first_name", ""),
                 member.get("last_name", "")
             )
-            callsign = member.get("ham_callsign", "")
+            certs = member.get("certifications", {})
+            status = self._derive_status_from_certs(certs)
+            status_date = certs.get(status, "") if status else ""
             eligible = "Yes" if member.get("mission_eligible", False) else "No"
-            cell_phone = member.get("cell_phone", "")
-            
+
             tag = 'oddrow' if i % 2 else 'evenrow'
             self.members_tree.insert("", tk.END,
-                                    values=(name, callsign, eligible, cell_phone),
+                                    values=(name, status, status_date, eligible),
                                     iid=f"member_{member.get('id', 0)}",
                                     tags=(tag,))
             
@@ -4816,7 +5287,7 @@ class TrainingTrackerApp:
                 else:
                     name = f"{data['last_name']}, {data['first_name']}"
                 
-                status = data.get('member_status', 'Member')
+                status = data.get('member_status', 'Full Member')
                 attended = "Yes" if data['attended'] else "No"
                 # COMMENTED OUT: weekend_count = str(data['weekend_count'])
                 
@@ -4840,7 +5311,7 @@ class TrainingTrackerApp:
                 else:
                     name = f"{member.get('last_name', '')}, {member.get('first_name', '')}"
                 
-                status = member.get('member_status', 'Member')
+                status = member.get('member_status', 'Full Member')
                 # COMMENTED OUT: weekend_count = self.db.get_weekend_attendance_count(member['id'])
                 
                 tag = 'oddrow' if i % 2 else 'evenrow'
