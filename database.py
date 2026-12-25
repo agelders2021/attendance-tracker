@@ -222,6 +222,86 @@ class DatabaseManager:
             ''')
             self.connection.commit()
 
+        # Check and create canine_certification_types table if missing
+        cursor.execute("""
+            SELECT name FROM sqlite_master
+            WHERE type='table' AND name='canine_certification_types'
+        """)
+        if not cursor.fetchone():
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS canine_certification_types (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    certification_name TEXT NOT NULL UNIQUE,
+                    sort_order INTEGER DEFAULT 0
+                )
+            ''')
+            json_canine = ui_support.load_canine_certification_names()
+            for i, cert in enumerate(json_canine):
+                cursor.execute(
+                    "INSERT INTO canine_certification_types (certification_name, sort_order) VALUES (?, ?)",
+                    (cert, i)
+                )
+            self.connection.commit()
+        else:
+            # Sync from JSON only when table is empty (first run after JSON edit)
+            cursor.execute("SELECT COUNT(*) FROM canine_certification_types")
+            if cursor.fetchone()[0] == 0:
+                json_canine = ui_support.load_canine_certification_names()
+                for i, cert in enumerate(json_canine):
+                    cursor.execute(
+                        "INSERT INTO canine_certification_types (certification_name, sort_order) VALUES (?, ?)",
+                        (cert, i)
+                    )
+                self.connection.commit()
+
+        # Create dog_certifications table if missing; migrate column-based data on first creation
+        cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='dog_certifications'")
+        if not cursor.fetchone():
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS dog_certifications (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    dog_id INTEGER NOT NULL,
+                    certification_name TEXT NOT NULL,
+                    date_completed TEXT DEFAULT '',
+                    certifying_agency TEXT DEFAULT '',
+                    FOREIGN KEY (dog_id) REFERENCES dogs(id) ON DELETE CASCADE,
+                    UNIQUE(dog_id, certification_name)
+                )
+            ''')
+            self.connection.commit()
+            # Migrate existing column-based cert dates into the new table
+            _COL_TO_NAME = [
+                ('suitability_test', 'Suitability Test'),
+                ('benchmark_i', 'Benchmark I'),
+                ('benchmark_ii', 'Benchmark II'),
+                ('mock_certification', 'Mock Certification'),
+                ('certification', 'Certification'),
+            ]
+            try:
+                cursor.execute("SELECT id, suitability_test, benchmark_i, benchmark_ii, mock_certification, certification FROM dogs")
+                for row in cursor.fetchall():
+                    dog_id = row[0]
+                    for idx, (col, cert_name) in enumerate(_COL_TO_NAME):
+                        date_val = row[idx + 1]
+                        if date_val:
+                            cursor.execute(
+                                "INSERT OR IGNORE INTO dog_certifications (dog_id, certification_name, date_completed) VALUES (?, ?, ?)",
+                                (dog_id, cert_name, date_val)
+                            )
+                self.connection.commit()
+            except sqlite3.Error:
+                pass
+        else:
+            # Add certifying_agency column if upgrading from an older schema
+            cursor.execute("PRAGMA table_info(dog_certifications)")
+            cols = [row[1] for row in cursor.fetchall()]
+            if 'certifying_agency' not in cols:
+                try:
+                    cursor.execute("ALTER TABLE dog_certifications ADD COLUMN certifying_agency TEXT DEFAULT ''")
+                    self.connection.commit()
+                except sqlite3.Error:
+                    pass
+
     def close(self):
         """Close the database connection."""
         if self.connection:
@@ -379,13 +459,42 @@ class DatabaseManager:
                 )
             ''')
 
+            # Create Canine Certification Types table
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS canine_certification_types (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    certification_name TEXT NOT NULL UNIQUE,
+                    sort_order INTEGER DEFAULT 0
+                )
+            ''')
+
+            # Create Dog Certifications table
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS dog_certifications (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    dog_id INTEGER NOT NULL,
+                    certification_name TEXT NOT NULL,
+                    date_completed TEXT DEFAULT '',
+                    certifying_agency TEXT DEFAULT '',
+                    FOREIGN KEY (dog_id) REFERENCES dogs(id) ON DELETE CASCADE,
+                    UNIQUE(dog_id, certification_name)
+                )
+            ''')
+
             # Insert default user if none exists
             cursor.execute("INSERT OR IGNORE INTO users (username) VALUES (?)", ("default",))
-            
+
             # Insert default certification types
             for i, cert in enumerate(ui_support.load_certification_names()):
                 cursor.execute(
                     "INSERT OR IGNORE INTO certification_types (certification_name, sort_order) VALUES (?, ?)",
+                    (cert, i)
+                )
+
+            # Insert default canine certification types
+            for i, cert in enumerate(ui_support.load_canine_certification_names()):
+                cursor.execute(
+                    "INSERT OR IGNORE INTO canine_certification_types (certification_name, sort_order) VALUES (?, ?)",
                     (cert, i)
                 )
             
@@ -874,7 +983,7 @@ class DatabaseManager:
             return False, f"Database error: {e}"
 
     def get_dog(self, dog_id: int) -> Optional[Dict]:
-        """Get a dog by ID, including handler name."""
+        """Get a dog by ID, including handler name and certifications."""
         try:
             conn = self._get_connection()
             cursor = conn.cursor()
@@ -886,7 +995,11 @@ class DatabaseManager:
                 WHERE d.id=?
             ''', (dog_id,))
             row = cursor.fetchone()
-            return dict(row) if row else None
+            if row:
+                dog = dict(row)
+                dog['certifications'] = self._get_dog_certifications(dog_id)
+                return dog
+            return None
         except sqlite3.Error as e:
             print(f"Error getting dog: {e}")
             return None
@@ -1474,9 +1587,115 @@ class DatabaseManager:
             return False
             
     # ============================================================
+    # Canine Certification Types Operations
+    # ============================================================
+
+    def get_canine_certification_types(self) -> List[str]:
+        try:
+            conn = self._get_connection()
+            cursor = conn.cursor()
+            cursor.execute("SELECT certification_name FROM canine_certification_types ORDER BY sort_order, certification_name")
+            return [row[0] for row in cursor.fetchall()]
+        except sqlite3.Error as e:
+            print(f"Error getting canine certification types: {e}")
+            return ui_support.load_canine_certification_names()
+
+    def add_canine_certification_type(self, cert_name: str) -> bool:
+        try:
+            conn = self._get_connection()
+            cursor = conn.cursor()
+            cursor.execute("SELECT MAX(sort_order) FROM canine_certification_types")
+            max_order = cursor.fetchone()[0] or 0
+            cursor.execute(
+                "INSERT INTO canine_certification_types (certification_name, sort_order) VALUES (?, ?)",
+                (cert_name.strip(), max_order + 1)
+            )
+            conn.commit()
+            self._save_canine_certifications_json()
+            return True
+        except sqlite3.IntegrityError:
+            return False
+        except sqlite3.Error as e:
+            print(f"Error adding canine certification type: {e}")
+            return False
+
+    def remove_canine_certification_type(self, cert_name: str) -> bool:
+        try:
+            conn = self._get_connection()
+            cursor = conn.cursor()
+            cursor.execute(
+                "DELETE FROM canine_certification_types WHERE certification_name = ?",
+                (cert_name,)
+            )
+            conn.commit()
+            if cursor.rowcount > 0:
+                self._save_canine_certifications_json()
+                return True
+            return False
+        except sqlite3.Error as e:
+            print(f"Error removing canine certification type: {e}")
+            return False
+
+    def _save_canine_certifications_json(self):
+        """Persist current canine cert types to canine_certifications.json."""
+        try:
+            import json as _json
+            cert_names = self.get_canine_certification_types()
+            with open(ui_support._CANINE_CERTIFICATIONS_JSON, 'w', encoding='utf-8') as f:
+                _json.dump({"certifications": cert_names}, f, indent=4)
+        except Exception as e:
+            print(f"Error saving canine certifications JSON: {e}")
+
+    # ============================================================
+    # Dog Certifications Operations
+    # ============================================================
+
+    def _get_dog_certifications(self, dog_id: int) -> Dict[str, dict]:
+        """Return {cert_name: {'date': ..., 'agency': ...}} for a dog."""
+        try:
+            conn = self._get_connection()
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT certification_name, date_completed, certifying_agency FROM dog_certifications WHERE dog_id = ?",
+                (dog_id,)
+            )
+            return {
+                row[0]: {'date': row[1] or '', 'agency': row[2] or ''}
+                for row in cursor.fetchall()
+            }
+        except sqlite3.Error as e:
+            print(f"Error getting dog certifications: {e}")
+            return {}
+
+    def save_dog_certifications(self, dog_id: int, certifications: dict) -> bool:
+        """Save dog certifications. certifications is {cert_name: {'date': ..., 'agency': ...}}."""
+        try:
+            conn = self._get_connection()
+            cursor = conn.cursor()
+            for cert_name, entry in certifications.items():
+                if isinstance(entry, dict):
+                    date_completed = entry.get('date', '')
+                    agency = entry.get('agency', '')
+                else:
+                    date_completed = entry
+                    agency = ''
+                cursor.execute('''
+                    INSERT INTO dog_certifications (dog_id, certification_name, date_completed, certifying_agency)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(dog_id, certification_name)
+                    DO UPDATE SET date_completed = excluded.date_completed,
+                                  certifying_agency = excluded.certifying_agency
+                ''', (dog_id, cert_name, date_completed, agency))
+            conn.commit()
+            return True
+        except sqlite3.Error as e:
+            print(f"Error saving dog certifications: {e}")
+            return False
+
+    # ============================================================
     # Export/Import for Backup
     # ============================================================
-    
+
     def export_all_data(self) -> Dict:
         """Export all database data to a dictionary for backup.
         
@@ -1490,6 +1709,8 @@ class DatabaseManager:
             "attendance": [],
             "training_locations": [],
             "certification_types": [],
+            "canine_certification_types": [],
+            "dogs": [],
         }
         
         try:
@@ -1520,7 +1741,24 @@ class DatabaseManager:
             # Export certification types
             cursor.execute("SELECT certification_name FROM certification_types ORDER BY sort_order")
             data["certification_types"] = [row[0] for row in cursor.fetchall()]
-            
+
+            # Export canine certification types
+            cursor.execute("SELECT certification_name FROM canine_certification_types ORDER BY sort_order")
+            data["canine_certification_types"] = [row[0] for row in cursor.fetchall()]
+
+            # Export dogs with certifications
+            cursor.execute('''
+                SELECT d.id, d.name, d.handler_id,
+                       COALESCE(m.last_name || ', ' || m.first_name, '') AS handler_name
+                FROM dogs d
+                LEFT JOIN members m ON d.handler_id = m.id
+                ORDER BY m.last_name, m.first_name, d.name
+            ''')
+            for row in cursor.fetchall():
+                dog = dict(row)
+                dog['certifications'] = self._get_dog_certifications(dog['id'])
+                data["dogs"].append(dog)
+
         except sqlite3.Error as e:
             print(f"Error exporting data: {e}")
             
@@ -1546,11 +1784,21 @@ class DatabaseManager:
             cursor.execute("DELETE FROM members")
             cursor.execute("DELETE FROM training_locations")
             cursor.execute("DELETE FROM certification_types")
-            
+            cursor.execute("DELETE FROM dog_certifications")
+            cursor.execute("DELETE FROM dogs")
+            cursor.execute("DELETE FROM canine_certification_types")
+
             # Import certification types
             for i, cert_name in enumerate(data.get("certification_types", [])):
                 cursor.execute(
                     "INSERT INTO certification_types (certification_name, sort_order) VALUES (?, ?)",
+                    (cert_name, i)
+                )
+
+            # Import canine certification types
+            for i, cert_name in enumerate(data.get("canine_certification_types", [])):
+                cursor.execute(
+                    "INSERT INTO canine_certification_types (certification_name, sort_order) VALUES (?, ?)",
                     (cert_name, i)
                 )
                 
@@ -1622,7 +1870,31 @@ class DatabaseManager:
                         INSERT INTO attendance (session_id, member_id, attended)
                         VALUES (?, ?, ?)
                     ''', (new_session_id, new_member_id, att.get("attended", 0)))
-                    
+
+            # Import dogs with certifications
+            dog_id_map = {}  # old_id -> new_id
+            for dog in data.get("dogs", []):
+                old_id = dog.get("id")
+                handler_old_id = dog.get("handler_id")
+                new_handler_id = member_id_map.get(handler_old_id) if handler_old_id else None
+                cursor.execute(
+                    "INSERT INTO dogs (name, handler_id) VALUES (?, ?)",
+                    (dog.get("name", ""), new_handler_id)
+                )
+                new_dog_id = cursor.lastrowid
+                dog_id_map[old_id] = new_dog_id
+                for cert_name, entry in dog.get("certifications", {}).items():
+                    if isinstance(entry, dict):
+                        date_completed = entry.get('date', '')
+                        agency = entry.get('agency', '')
+                    else:
+                        date_completed = entry
+                        agency = ''
+                    cursor.execute(
+                        "INSERT INTO dog_certifications (dog_id, certification_name, date_completed, certifying_agency) VALUES (?, ?, ?, ?)",
+                        (new_dog_id, cert_name, date_completed, agency)
+                    )
+
             conn.commit()
             return True, "Data imported successfully"
             

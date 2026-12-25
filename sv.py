@@ -96,14 +96,14 @@ class AppVariables:
         self.dog_handler_display = tk.StringVar()
         self.selected_dog_id = tk.IntVar(value=-1)
 
-        _DOG_CERT_NAMES = [
-            "Suitability Test",
-            "Benchmark I",
-            "Benchmark II",
-            "Mock Certification",
-            "Certification",
-        ]
-        self.dog_cert_dates: dict = {name: tk.StringVar() for name in _DOG_CERT_NAMES}
+        self.dog_cert_dates: dict = {
+            name: tk.StringVar()
+            for name in ui_support.load_canine_certification_names()
+        }
+        self.dog_cert_agencies: dict = {
+            name: tk.StringVar()
+            for name in ui_support.load_canine_certification_names()
+        }
         
         # ============================================================
         # Training Sessions Tab Variables
@@ -188,6 +188,8 @@ class AppVariables:
         self.dog_handler_display.set("")
         self.selected_dog_id.set(-1)
         for var in self.dog_cert_dates.values():
+            var.set("")
+        for var in self.dog_cert_agencies.values():
             var.set("")
         
     def get_certification_dates_dict(self) -> dict:

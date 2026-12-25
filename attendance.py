@@ -73,6 +73,9 @@ class TrainingTrackerApp:
         self.certifications_listbox: Optional[tk.Listbox] = None
         self.certification_entry: Optional[ttk.Entry] = None
         self.remove_certification_btn: Optional[ttk.Button] = None
+        self.canine_certifications_listbox: Optional[tk.Listbox] = None
+        self.canine_certification_entry: Optional[ttk.Entry] = None
+        self.remove_canine_certification_btn: Optional[ttk.Button] = None
         self.date_entry = None  # TrainingDateEntry or fallback Entry
         self.description_frame: Optional[ttk.Frame] = None
         self.cert_date_entries: dict = {}
@@ -94,6 +97,9 @@ class TrainingTrackerApp:
         self._dog_guard_active = False
         self._saved_handler_display = ""
         self._saved_handler_id = -1
+
+        # True once a dog is loaded or New Dog is clicked; False at startup and after New/Clear
+        self._canine_form_active = False
 
         # Flag to prevent session type change dialog while loading session data
         self._loading_session_data = False
@@ -218,7 +224,9 @@ class TrainingTrackerApp:
         self._build_demographics_tab()
         self._build_training_sessions_tab()
         self._build_canine_tab()
-        
+        self._refresh_dog_cert_tree()
+        self._update_canine_entry_states()
+
         # Track current tab for change detection
         self.current_tab_index = 0
         
@@ -2138,11 +2146,9 @@ class TrainingTrackerApp:
         content = ttk.Frame(frame)
         content.pack(fill=tk.BOTH, expand=True, pady=5)
         
-        # Left side: Training Locations
         self._build_training_locations_list(content)
-        
-        # Right side: Certifications
         self._build_certifications_list(content)
+        self._build_canine_certifications_list(content)
         
     def _build_training_locations_list(self, parent):
         """Build the Training Locations list section.
@@ -2164,7 +2170,7 @@ class TrainingTrackerApp:
         listbox_container = ttk.Frame(list_frame)
         listbox_container.pack(fill=tk.BOTH, expand=True)
         
-        self.locations_listbox = tk.Listbox(listbox_container, width=25, height=8, exportselection=False)
+        self.locations_listbox = tk.Listbox(listbox_container, width=20, height=8, exportselection=False)
         self.locations_listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         
         scrollbar = ttk.Scrollbar(listbox_container, orient=tk.VERTICAL, command=self.locations_listbox.yview)
@@ -2200,8 +2206,8 @@ class TrainingTrackerApp:
         Args:
             parent: Parent widget
         """
-        frame = ttk.LabelFrame(parent, text="Certifications", padding=5)
-        frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        frame = ttk.LabelFrame(parent, text="Member Certifications", padding=5)
+        frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 10))
         
         content = ttk.Frame(frame)
         content.pack(fill=tk.BOTH, expand=True)
@@ -2214,7 +2220,7 @@ class TrainingTrackerApp:
         listbox_container = ttk.Frame(list_frame)
         listbox_container.pack(fill=tk.BOTH, expand=True)
         
-        self.certifications_listbox = tk.Listbox(listbox_container, width=25, height=8, exportselection=False)
+        self.certifications_listbox = tk.Listbox(listbox_container, width=20, height=8, exportselection=False)
         self.certifications_listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         
         scrollbar = ttk.Scrollbar(listbox_container, orient=tk.VERTICAL, command=self.certifications_listbox.yview)
@@ -2244,10 +2250,49 @@ class TrainingTrackerApp:
                                                     command=self._on_remove_certification, state=tk.DISABLED)
         self.remove_certification_btn.pack(anchor=tk.W, fill=tk.X)
         
+    def _build_canine_certifications_list(self, parent):
+        """Build the Canine Certifications list section."""
+        frame = ttk.LabelFrame(parent, text="Canine Certifications", padding=5)
+        frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        content = ttk.Frame(frame)
+        content.pack(fill=tk.BOTH, expand=True)
+
+        list_frame = ttk.Frame(content)
+        list_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 10))
+
+        listbox_container = ttk.Frame(list_frame)
+        listbox_container.pack(fill=tk.BOTH, expand=True)
+
+        self.canine_certifications_listbox = tk.Listbox(listbox_container, width=20, height=8, exportselection=False)
+        self.canine_certifications_listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        scrollbar = ttk.Scrollbar(listbox_container, orient=tk.VERTICAL, command=self.canine_certifications_listbox.yview)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        self.canine_certifications_listbox.configure(yscrollcommand=scrollbar.set)
+
+        self.canine_certifications_listbox.bind('<<ListboxSelect>>', self._on_canine_cert_listbox_select)
+
+        right_frame = ttk.Frame(content)
+        right_frame.pack(side=tk.LEFT, anchor=tk.N)
+
+        ttk.Label(right_frame, text="Certification:").pack(anchor=tk.W)
+
+        self.new_canine_certification_var = tk.StringVar()
+        self.canine_certification_entry = ttk.Entry(right_frame, textvariable=self.new_canine_certification_var, width=20)
+        self.canine_certification_entry.pack(anchor=tk.W, pady=(0, 5))
+        self.canine_certification_entry.bind('<Return>', self._on_add_canine_cert_enter)
+
+        ttk.Button(right_frame, text="Add Certification", command=self._on_add_canine_cert).pack(anchor=tk.W, pady=(0, 5), fill=tk.X)
+
+        self.remove_canine_certification_btn = ttk.Button(right_frame, text="Remove Selected",
+                                                          command=self._on_remove_canine_cert, state=tk.DISABLED)
+        self.remove_canine_certification_btn.pack(anchor=tk.W, fill=tk.X)
+
     # ============================================================
     # Event Handlers - Setup Tab
     # ============================================================
-    
+
     def _on_browse_primary(self):
         """Handle Browse button click for primary storage folder."""
         from tkinter import filedialog
@@ -2328,6 +2373,8 @@ class TrainingTrackerApp:
             # Load certification types
             self._refresh_certifications_listbox()
             self._refresh_cert_tree()
+            self._refresh_canine_certs_listbox()
+            self._refresh_dog_cert_tree()
             
             # Load members
             members = self.db.get_all_members()
@@ -2616,10 +2663,59 @@ class TrainingTrackerApp:
                 
         self.remove_certification_btn.configure(state=tk.DISABLED)
         
+    def _on_canine_cert_listbox_select(self, event=None):
+        selection = self.canine_certifications_listbox.curselection()
+        if selection:
+            self.remove_canine_certification_btn.configure(state=tk.NORMAL)
+        else:
+            self.remove_canine_certification_btn.configure(state=tk.DISABLED)
+
+    def _on_add_canine_cert_enter(self, event=None):
+        self._on_add_canine_cert()
+
+    def _on_add_canine_cert(self):
+        cert_name = self.new_canine_certification_var.get().strip()
+        if not cert_name:
+            messagebox.showwarning("Add Canine Certification", "Please enter a certification name.")
+            return
+        if not self.db.database_exists():
+            messagebox.showwarning("Add Canine Certification", "Please initialize the database first.")
+            return
+        if self.db.add_canine_certification_type(cert_name):
+            self.new_canine_certification_var.set("")
+            self._refresh_canine_certs_listbox()
+            self._refresh_dog_cert_tree()
+        else:
+            messagebox.showwarning("Add Canine Certification",
+                                   f"Certification '{cert_name}' already exists or could not be added.")
+
+    def _on_remove_canine_cert(self):
+        selection = self.canine_certifications_listbox.curselection()
+        if not selection:
+            return
+        cert_name = self.canine_certifications_listbox.get(selection[0])
+        if not messagebox.askyesno("Remove Canine Certification",
+                                   f"Remove canine certification '{cert_name}'?\n\n"
+                                   "This will not delete existing certification dates for dogs."):
+            return
+        if self.db.remove_canine_certification_type(cert_name):
+            self._refresh_canine_certs_listbox()
+            self._refresh_dog_cert_tree()
+        else:
+            messagebox.showerror("Error", "Failed to remove canine certification.")
+
+    def _refresh_canine_certs_listbox(self):
+        self.canine_certifications_listbox.delete(0, tk.END)
+        if self.db.database_exists():
+            certs = self.db.get_canine_certification_types()
+            for cert in certs:
+                self.canine_certifications_listbox.insert(tk.END, cert)
+        self.remove_canine_certification_btn.configure(state=tk.DISABLED)
+
     # ============================================================
     # Demographics Tab
     # ============================================================
-    
+
     def _build_demographics_tab(self):
         """Build the Demographics tab content."""
         # Main container with scrollable frame
@@ -3170,32 +3266,39 @@ class TrainingTrackerApp:
         cert_frame = ttk.LabelFrame(cert_btn_frame, text="Certifications (double-click to edit)", padding=5)
         cert_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 5))
 
-        dcols = ("certification", "date")
+        dcols = ("certification", "date", "agency")
         self.dog_cert_tree = ttk.Treeview(cert_frame, columns=dcols, show="headings", height=5)
         self.dog_cert_tree.heading("certification", text="Certification")
         self.dog_cert_tree.heading("date", text="Date Completed")
-        self.dog_cert_tree.column("certification", width=160, anchor=tk.W)
-        self.dog_cert_tree.column("date", width=120, anchor=tk.CENTER)
+        self.dog_cert_tree.heading("agency", text="Certifying Agency")
+        self.dog_cert_tree.column("certification", width=140, anchor=tk.W)
+        self.dog_cert_tree.column("date", width=110, anchor=tk.CENTER)
+        self.dog_cert_tree.column("agency", width=160, anchor=tk.W)
         self.dog_cert_tree.tag_configure('oddrow', background='#f0f0f0')
         self.dog_cert_tree.tag_configure('evenrow', background='white')
         self.dog_cert_tree.pack(fill=tk.BOTH, expand=True)
         self.dog_cert_tree.bind("<Double-1>", self._on_dog_cert_double_click)
 
-        # Populate fixed cert rows
-        for i, name in enumerate(self.vars.dog_cert_dates.keys()):
-            tag = 'oddrow' if i % 2 else 'evenrow'
-            self.dog_cert_tree.insert("", tk.END, values=(name, ""), iid=f"dcert_{i}", tags=(tag,))
-
         # Buttons
         btn_frame = ttk.LabelFrame(cert_btn_frame, text="Actions", padding=5)
         btn_frame.pack(side=tk.LEFT, fill=tk.Y)
 
-        ttk.Button(btn_frame, text="Save Dog", command=self._on_save_dog, width=14).pack(pady=3)
-        ttk.Button(btn_frame, text="Delete Dog", command=self._on_delete_dog, width=14).pack(pady=3)
+        self.save_dog_btn = ttk.Button(btn_frame, text="Save Dog", command=self._on_save_dog, width=14)
+        self.save_dog_btn.pack(pady=3)
+        self.delete_dog_btn = ttk.Button(btn_frame, text="Delete Dog", command=self._on_delete_dog, width=14)
+        self.delete_dog_btn.pack(pady=3)
         ttk.Button(btn_frame, text="New / Clear", command=self._on_clear_dog, width=14).pack(pady=3)
 
         # Populate handler combobox
         self._refresh_dog_handler_combobox()
+
+    def _update_canine_entry_states(self):
+        """Enable or disable Canine tab fields based on whether a dog is active."""
+        state = tk.NORMAL if self._canine_form_active else tk.DISABLED
+        self.dog_name_entry.configure(state=state)
+        self.dog_handler_combo.configure(state='readonly' if self._canine_form_active else tk.DISABLED)
+        self.save_dog_btn.configure(state=state)
+        self.delete_dog_btn.configure(state=state)
 
     def _refresh_dog_handler_combobox(self):
         """Refresh the handler combobox with current members."""
@@ -3275,19 +3378,41 @@ class TrainingTrackerApp:
         self.vars.dog_handler_display.set(handler_display)
         self._saved_handler_display = handler_display
         self._saved_handler_id = handler_id if handler_id else -1
-        cert_map = {
-            "Suitability Test": dog.get('suitability_test', '') or '',
-            "Benchmark I":      dog.get('benchmark_i', '') or '',
-            "Benchmark II":     dog.get('benchmark_ii', '') or '',
-            "Mock Certification": dog.get('mock_certification', '') or '',
-            "Certification":    dog.get('certification', '') or '',
-        }
+        cert_map = dog.get('certifications', {})
         for name, var in self.vars.dog_cert_dates.items():
-            var.set(cert_map.get(name, ''))
+            entry = cert_map.get(name, {})
+            var.set(entry.get('date', '') if isinstance(entry, dict) else entry)
+        for name, var in self.vars.dog_cert_agencies.items():
+            entry = cert_map.get(name, {})
+            var.set(entry.get('agency', '') if isinstance(entry, dict) else '')
         self._update_dog_cert_tree()
         self._loading_dog_data = False
         self._canine_dirty = False
         self._dog_guard_active = True
+        self._canine_form_active = True
+        self._update_canine_entry_states()
+
+    def _refresh_dog_cert_tree(self):
+        """Rebuild dog cert treeview rows from the current canine certification types."""
+        for item in self.dog_cert_tree.get_children():
+            self.dog_cert_tree.delete(item)
+
+        if self.db.database_exists():
+            cert_names = self.db.get_canine_certification_types()
+        else:
+            cert_names = ui_support.load_canine_certification_names()
+
+        for name in cert_names:
+            if name not in self.vars.dog_cert_dates:
+                self.vars.dog_cert_dates[name] = tk.StringVar()
+            if name not in self.vars.dog_cert_agencies:
+                self.vars.dog_cert_agencies[name] = tk.StringVar()
+
+        for i, name in enumerate(cert_names):
+            tag = 'oddrow' if i % 2 else 'evenrow'
+            self.dog_cert_tree.insert("", tk.END, values=(name, "", ""), iid=f"dcert_{i}", tags=(tag,))
+
+        self._update_dog_cert_tree()
 
     def _update_dog_cert_tree(self):
         """Sync cert treeview rows from vars."""
@@ -3296,9 +3421,16 @@ class TrainingTrackerApp:
             if values:
                 cert_name = values[0]
                 date_val = self.vars.dog_cert_dates.get(cert_name)
-                self.dog_cert_tree.item(item, values=(cert_name, date_val.get() if date_val else ""))
+                agency_val = self.vars.dog_cert_agencies.get(cert_name)
+                self.dog_cert_tree.item(item, values=(
+                    cert_name,
+                    date_val.get() if date_val else "",
+                    agency_val.get() if agency_val else "",
+                ))
 
     def _on_dog_cert_double_click(self, event):
+        if not self._canine_form_active:
+            return
         region = self.dog_cert_tree.identify("region", event.x, event.y)
         if region != "cell":
             return
@@ -3308,25 +3440,31 @@ class TrainingTrackerApp:
         values = self.dog_cert_tree.item(item, "values")
         cert_name = values[0]
         current_date = values[1] if len(values) > 1 else ""
-        self._show_dog_cert_popup(item, cert_name, current_date)
+        current_agency = values[2] if len(values) > 2 else ""
+        self._show_dog_cert_popup(item, cert_name, current_date, current_agency)
 
-    def _show_dog_cert_popup(self, item_id: str, cert_name: str, current_date: str):
+    def _show_dog_cert_popup(self, item_id: str, cert_name: str, current_date: str, current_agency: str = ""):
         popup = tk.Toplevel(self.root)
         popup.title(f"Edit: {cert_name}")
-        popup.geometry("320x170")
+        popup.geometry("340x230")
         popup.transient(self.root)
         popup.grab_set()
         popup.geometry(f"+{self.root.winfo_x() + 200}+{self.root.winfo_y() + 200}")
 
-        ttk.Label(popup, text=f"Date Completed for:\n{cert_name}").pack(pady=(10, 5))
+        ttk.Label(popup, text=f"Edit certification:\n{cert_name}", font=("", 10, "bold")).pack(pady=(10, 5))
 
-        date_frame = ttk.Frame(popup)
-        date_frame.pack(pady=5)
+        fields_frame = ttk.Frame(popup)
+        fields_frame.pack(padx=15, fill=tk.X)
+
+        # Date row
+        ttk.Label(fields_frame, text="Date Completed:", anchor=tk.W).grid(row=0, column=0, sticky=tk.W, pady=(0, 4))
+        date_inner = ttk.Frame(fields_frame)
+        date_inner.grid(row=0, column=1, sticky=tk.W, pady=(0, 4))
 
         if ui_support.TKCALENDAR_AVAILABLE:
             from tkcalendar import DateEntry
             date_var = tk.StringVar(value=current_date if current_date != "Grandfathered" else "")
-            date_entry = DateEntry(date_frame, textvariable=date_var, date_pattern='mm/dd/yyyy', width=12)
+            date_entry = DateEntry(date_inner, textvariable=date_var, date_pattern='mm/dd/yyyy', width=13)
             if current_date and current_date != "Grandfathered":
                 try:
                     date_entry.set_date(datetime.strptime(current_date, "%m/%d/%Y"))
@@ -3335,41 +3473,57 @@ class TrainingTrackerApp:
             date_entry.pack()
         else:
             date_var = tk.StringVar(value=current_date if current_date != "Grandfathered" else "")
-            date_entry = ttk.Entry(date_frame, textvariable=date_var, width=15)
-            date_entry.pack()
-            ttk.Label(date_frame, text="(MM/DD/YYYY)").pack()
+            date_entry = ttk.Entry(date_inner, textvariable=date_var, width=15)
+            date_entry.pack(side=tk.LEFT)
+            ttk.Label(date_inner, text="(MM/DD/YYYY)").pack(side=tk.LEFT, padx=(4, 0))
+
+        # Agency row
+        ttk.Label(fields_frame, text="Certifying Agency:", anchor=tk.W).grid(row=1, column=0, sticky=tk.W, pady=(0, 4))
+        agency_var = tk.StringVar(value=current_agency)
+        ttk.Entry(fields_frame, textvariable=agency_var, width=33).grid(row=1, column=1, sticky=tk.W, pady=(0, 4))
 
         btn_frame = ttk.Frame(popup)
-        btn_frame.pack(pady=8)
+        btn_frame.pack(pady=10)
 
         def on_save():
             new_date = date_var.get().strip()
-            if new_date:
+            if new_date and new_date != "Grandfathered":
                 is_valid, result = ui_support.validate_date(new_date)
                 if not is_valid:
                     messagebox.showwarning("Invalid Date", result)
                     return
                 new_date = result
-            self.dog_cert_tree.item(item_id, values=(cert_name, new_date))
-            var = self.vars.dog_cert_dates.get(cert_name)
-            if var:
-                var.set(new_date)
+            new_agency = agency_var.get().strip()
+            self.dog_cert_tree.item(item_id, values=(cert_name, new_date, new_agency))
+            d_var = self.vars.dog_cert_dates.get(cert_name)
+            if d_var:
+                d_var.set(new_date)
+            a_var = self.vars.dog_cert_agencies.get(cert_name)
+            if a_var:
+                a_var.set(new_agency)
             self._auto_save_dog_cert()
             popup.destroy()
 
         def on_grandfathered():
-            self.dog_cert_tree.item(item_id, values=(cert_name, "Grandfathered"))
-            var = self.vars.dog_cert_dates.get(cert_name)
-            if var:
-                var.set("Grandfathered")
+            new_agency = agency_var.get().strip()
+            self.dog_cert_tree.item(item_id, values=(cert_name, "Grandfathered", new_agency))
+            d_var = self.vars.dog_cert_dates.get(cert_name)
+            if d_var:
+                d_var.set("Grandfathered")
+            a_var = self.vars.dog_cert_agencies.get(cert_name)
+            if a_var:
+                a_var.set(new_agency)
             self._auto_save_dog_cert()
             popup.destroy()
 
         def on_delete():
-            self.dog_cert_tree.item(item_id, values=(cert_name, ""))
-            var = self.vars.dog_cert_dates.get(cert_name)
-            if var:
-                var.set("")
+            self.dog_cert_tree.item(item_id, values=(cert_name, "", ""))
+            d_var = self.vars.dog_cert_dates.get(cert_name)
+            if d_var:
+                d_var.set("")
+            a_var = self.vars.dog_cert_agencies.get(cert_name)
+            if a_var:
+                a_var.set("")
             self._auto_save_dog_cert()
             popup.destroy()
 
@@ -3388,26 +3542,26 @@ class TrainingTrackerApp:
             self._canine_dirty = False  # whole record just persisted
 
     def _build_dog_data_dict(self, dog_id: int = -1) -> dict:
-        db_key_map = {
-            "Suitability Test": "suitability_test",
-            "Benchmark I": "benchmark_i",
-            "Benchmark II": "benchmark_ii",
-            "Mock Certification": "mock_certification",
-            "Certification": "certification",
-        }
-        data = {
+        return {
             'id': dog_id,
             'name': self.vars.dog_name.get().strip(),
             'handler_id': self.vars.dog_handler_id.get(),
         }
-        for cert_name, col in db_key_map.items():
-            var = self.vars.dog_cert_dates.get(cert_name)
-            data[col] = var.get() if var else ''
-        return data
+
+    def _get_dog_certs_dict(self) -> dict:
+        return {
+            name: {
+                'date': self.vars.dog_cert_dates[name].get(),
+                'agency': self.vars.dog_cert_agencies.get(name, tk.StringVar()).get(),
+            }
+            for name in self.vars.dog_cert_dates
+        }
 
     def _save_dog_to_db(self, dog_id: int):
         data = self._build_dog_data_dict(dog_id)
-        self.db.save_dog(data)
+        success, new_id, _ = self.db.save_dog(data)
+        if success:
+            self.db.save_dog_certifications(new_id, self._get_dog_certs_dict())
 
     def _on_save_dog(self):
         if not self.db.database_exists():
@@ -3420,6 +3574,7 @@ class TrainingTrackerApp:
         data = self._build_dog_data_dict(dog_id)
         success, new_id, message = self.db.save_dog(data)
         if success:
+            self.db.save_dog_certifications(new_id, self._get_dog_certs_dict())
             self.vars.selected_dog_id.set(new_id)
             self._refresh_dogs_tree()
             self._canine_dirty = False
@@ -3453,6 +3608,8 @@ class TrainingTrackerApp:
         self._dog_guard_active = False
         self._saved_handler_display = ""
         self._saved_handler_id = -1
+        self._canine_form_active = True
+        self._update_canine_entry_states()
 
     def _on_dog_name_key(self, event):
         if not self._dog_guard_active:
@@ -3482,6 +3639,8 @@ class TrainingTrackerApp:
         self._dog_guard_active = False
         self._saved_handler_display = ""
         self._saved_handler_id = -1
+        self._canine_form_active = False
+        self._update_canine_entry_states()
 
     def _build_training_sessions_tab(self):
         """Build the Training Sessions tab content."""

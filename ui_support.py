@@ -191,6 +191,7 @@ def _app_dir() -> str:
     return os.path.dirname(os.path.abspath(__file__))
 
 _CERTIFICATIONS_JSON = os.path.join(_app_dir(), "certifications.json")
+_CANINE_CERTIFICATIONS_JSON = os.path.join(_app_dir(), "canine_certifications.json")
 
 # Fixed membership milestone rows always shown at the top of the cert tree.
 # Not stored in certifications.json and not editable from the Setup tab.
@@ -209,6 +210,14 @@ _DEFAULT_CERTIFICATIONS = [
     "Fitness Hike 3",
 ]
 
+_DEFAULT_CANINE_CERTIFICATIONS = [
+    "Suitability Test",
+    "Benchmark I",
+    "Benchmark II",
+    "Mock Certification",
+    "Certification",
+]
+
 
 def load_certification_names() -> List[str]:
     """Load certification names from certifications.json, falling back to defaults.
@@ -225,6 +234,23 @@ def load_certification_names() -> List[str]:
     except (OSError, json.JSONDecodeError):
         pass
     return list(_DEFAULT_CERTIFICATIONS)
+
+
+def load_canine_certification_names() -> List[str]:
+    """Load canine certification names from canine_certifications.json, falling back to defaults.
+
+    Returns:
+        List of canine certification names
+    """
+    try:
+        with open(_CANINE_CERTIFICATIONS_JSON, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        names = data.get("certifications", [])
+        if names:
+            return names
+    except (OSError, json.JSONDecodeError):
+        pass
+    return list(_DEFAULT_CANINE_CERTIFICATIONS)
 
 
 def create_certification_treeview_data() -> List[Dict]:
