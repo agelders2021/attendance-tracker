@@ -51,6 +51,9 @@ DEFAULT_CONFIG = {
     "last_tab": 0,
     "last_backup_cleanup_date": "",
     "last_email_month": "",
+    "last_email_date": "",
+    "report_interval_weeks": 4,
+    "auto_send_reports": False,
     "smtp_server": "smtp.gmail.com",
     "smtp_port": 587,
     "smtp_username": "",
@@ -570,11 +573,38 @@ class ConfigManager:
     def pdf_months_to_review(self) -> int:
         """Get the number of months to review in emailed PDF table."""
         return self._config.get("pdf_months_to_review", 1)
-        
+
     @pdf_months_to_review.setter
     def pdf_months_to_review(self, value: int):
         """Set the number of months to review in emailed PDF table."""
         self._config["pdf_months_to_review"] = value
+
+    @property
+    def last_email_date(self) -> str:
+        """Get the date of the last attendance email sent (YYYY-MM-DD)."""
+        return self._config.get("last_email_date", "")
+
+    @last_email_date.setter
+    def last_email_date(self, value: str):
+        self._config["last_email_date"] = value
+
+    @property
+    def report_interval_weeks(self) -> int:
+        """Get the number of weeks between attendance report emails."""
+        return self._config.get("report_interval_weeks", 4)
+
+    @report_interval_weeks.setter
+    def report_interval_weeks(self, value: int):
+        self._config["report_interval_weeks"] = value
+
+    @property
+    def auto_send_reports(self) -> bool:
+        """Get whether automatic attendance report emails are enabled."""
+        return self._config.get("auto_send_reports", False)
+
+    @auto_send_reports.setter
+    def auto_send_reports(self, value: bool):
+        self._config["auto_send_reports"] = value
 
 
 # Global configuration manager instance

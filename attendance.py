@@ -384,8 +384,10 @@ class TrainingTrackerApp:
         self.vars.sender_email.set(self.config.sender_email or "")
         self.vars.sender_password.set(self.config.sender_password or "")
         self.vars.smtp_encryption.set(self.config.smtp_encryption or "TLS")
-        # Always default to 1 month - don't remember from previous session
-        self.vars.pdf_months_to_review.set(1)
+        self.vars.report_interval_weeks.set(self.config.report_interval_weeks or 4)
+        self.vars.auto_send_reports.set(self.config.auto_send_reports)
+        # Sync spinbox state to checkbox value after widgets exist
+        self.root.after_idle(self._on_auto_send_toggle)
             
         # Restore window geometry if saved
         geometry = self.config.window_geometry
@@ -450,14 +452,15 @@ class TrainingTrackerApp:
             # Check if we should clean up old backups (once per month)
             self._cleanup_old_backups(backup_folder)
         
-        # Save pdf_months_to_review BEFORE sending emails so it uses the current spinbox value
-        self.config.pdf_months_to_review = self.vars.pdf_months_to_review.get()
-            
-        # Send monthly emails if it's a new month
+        # Save email report settings BEFORE sending so they use the current UI values
+        self.config.report_interval_weeks = self.vars.report_interval_weeks.get()
+        self.config.auto_send_reports = self.vars.auto_send_reports.get()
+
+        # Send attendance emails if the configured interval has elapsed
         if self.db.database_exists():
             self._send_monthly_emails_if_needed()
-        
-        # Save current settings to config (pdf_months_to_review already saved above)
+
+        # Save current settings to config
         self.config.primary_storage_folder = self.vars.primary_storage_folder.get()
         self.config.secondary_backup_folder = self.vars.secondary_backup_folder.get()
         self.config.excel_participation_folder = self.vars.excel_participation_folder.get()
@@ -697,35 +700,35 @@ class TrainingTrackerApp:
             print(f"Error generating Excel: {e}")
             
     def _send_monthly_emails_if_needed(self):
-        """Send monthly attendance emails if it's a new month, with user confirmation."""
-        current_month = datetime.now().strftime("%Y-%m")
-        last_email_month = self.config.last_email_month
-        
-        # ===DEBUG=== Send emails every exit for testing
-        # print("DEBUG: _send_monthly_emails_if_needed called")
-        # print(f"DEBUG: Current month: {current_month}, Last email month: {last_email_month}")
-        # self._send_attendance_emails_to_all()
-        # return
-        # ===END DEBUG===
-        
-        if current_month != last_email_month:
-            # Ask user before sending
+        """Send attendance emails if the configured interval has elapsed, with user confirmation."""
+        if not self.config.auto_send_reports:
+            return
+        interval_weeks = self.config.report_interval_weeks or 4
+        last_date_str = self.config.last_email_date
+        today = datetime.now().date()
+
+        should_send = False
+        if not last_date_str:
+            should_send = True
+        else:
+            try:
+                last_date = datetime.strptime(last_date_str, "%Y-%m-%d").date()
+                should_send = today >= last_date + timedelta(weeks=interval_weeks)
+            except ValueError:
+                should_send = True
+
+        if should_send:
             response = messagebox.askyesno(
-                "Monthly Attendance Emails",
-                f"It's a new month ({current_month}).\n\n"
-                "Would you like to send monthly attendance emails to all members?\n\n"
+                "Attendance Report Emails",
+                f"It's time for the {interval_weeks}-week attendance report.\n\n"
+                "Would you like to send attendance report emails to all members?\n\n"
                 "Click 'Yes' to send emails now.\n"
                 "Click 'No' to skip (you can send them later from the Review Attendance dialog)."
             )
-            
             if response:
-                # Try to send emails - only update last_email_month if successful
                 if self._send_attendance_emails_to_all():
-                    self.config.last_email_month = current_month
+                    self.config.last_email_date = today.strftime("%Y-%m-%d")
                     self.config.save()
-                # If send failed, don't update last_email_month so user is prompted again
-            # If response is False (No), don't update last_email_month
-            # so the user will be prompted again next time
             
     def _show_attendance_review_dialog(self, members: list):
         """Show a dialog to select members and date range for PDF generation.
@@ -1350,15 +1353,15 @@ class TrainingTrackerApp:
                     sender_member_name = f"{m.get('first_name', '')} {m.get('last_name', '')}".strip()
                     break
             
-            # Get the configured number of months to review for table
-            months_to_review = self.config.pdf_months_to_review
-            
+            # Get the configured report interval (weeks) for the PDF table window
+            report_weeks = self.config.report_interval_weeks or 4
+
             # Get sessions from last 6 months (for weekend attendance count)
             cutoff_6mo = datetime.now() - timedelta(days=180)
-            # Get sessions for the table based on configured months
-            cutoff_table = datetime.now() - timedelta(days=months_to_review * 30) if months_to_review > 0 else None
+            # PDF table covers the configured number of weeks
+            cutoff_table = datetime.now() - timedelta(weeks=report_weeks)
             all_sessions = self.db.get_all_sessions()
-            
+
             # Filter sessions to last 6 months and table period
             sessions_6mo = []
             sessions_table = []
@@ -1368,11 +1371,11 @@ class TrainingTrackerApp:
                     session_date = datetime.strptime(session.get('date', ''), "%m/%d/%Y")
                     if session_date >= cutoff_6mo:
                         sessions_6mo.append(session)
-                    if cutoff_table and session_date >= cutoff_table:
+                    if session_date >= cutoff_table:
                         sessions_table.append(session)
                 except ValueError:
                     continue
-            
+
             if not sessions_6mo:
                 messagebox.showinfo("No Sessions", 
                                    "No sessions found in the last 6 months.\n"
@@ -1588,14 +1591,15 @@ class TrainingTrackerApp:
                     sender_member_name = f"{m.get('first_name', '')} {m.get('last_name', '')}".strip()
                     break
             
-            # Get the configured number of months to review for table
-            months_to_review = self.config.pdf_months_to_review
-            
+            # Get the configured report interval (weeks) for the PDF table window
+            report_weeks = self.config.report_interval_weeks or 4
+
             # Get sessions from last 6 months (for weekend attendance count)
             cutoff_6mo = datetime.now() - timedelta(days=180)
-            cutoff_table = datetime.now() - timedelta(days=months_to_review * 30) if months_to_review > 0 else None
+            # PDF table covers the configured number of weeks
+            cutoff_table = datetime.now() - timedelta(weeks=report_weeks)
             all_sessions = self.db.get_all_sessions()
-            
+
             # Filter sessions to last 6 months and table period
             sessions_6mo = []
             sessions_table = []
@@ -1604,11 +1608,11 @@ class TrainingTrackerApp:
                     session_date = datetime.strptime(session.get('date', ''), "%m/%d/%Y")
                     if session_date >= cutoff_6mo:
                         sessions_6mo.append(session)
-                    if cutoff_table and session_date >= cutoff_table:
+                    if session_date >= cutoff_table:
                         sessions_table.append(session)
                 except ValueError:
                     continue
-            
+
             if not sessions_6mo:
                 messagebox.showinfo("No Sessions", "No sessions found in the last 6 months.")
                 return
@@ -2055,53 +2059,49 @@ class TrainingTrackerApp:
         Args:
             parent: Parent widget
         """
-        frame = ttk.LabelFrame(parent, text="Email Configuration (for monthly attendance reports)", padding=5)
+        frame = ttk.LabelFrame(parent, text="Email Configuration (for attendance reports)", padding=5)
         frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 5))
         
-        # Row 1: SMTP Server, Port, Encryption
+        # Row 1: SMTP Server, Port, Encryption, Auto-send checkbox + interval
         row1 = ttk.Frame(frame)
         row1.pack(fill=tk.X, pady=2)
-        
+
         ttk.Label(row1, text="SMTP Server:", width=12).pack(side=tk.LEFT)
         ttk.Entry(row1, textvariable=self.vars.smtp_server, width=20).pack(side=tk.LEFT, padx=(0, 10))
-        
+
         ttk.Label(row1, text="Port:", width=5).pack(side=tk.LEFT)
         ttk.Entry(row1, textvariable=self.vars.smtp_port, width=6).pack(side=tk.LEFT, padx=(0, 10))
-        
+
         ttk.Label(row1, text="Encryption:", width=10).pack(side=tk.LEFT)
-        encryption_combo = ttk.Combobox(row1, textvariable=self.vars.smtp_encryption, width=10, 
+        encryption_combo = ttk.Combobox(row1, textvariable=self.vars.smtp_encryption, width=10,
                                         values=["TLS", "STARTTLS", "SSL", "None"], state="readonly")
-        encryption_combo.pack(side=tk.LEFT)
-        
+        encryption_combo.pack(side=tk.LEFT, padx=(0, 15))
+
+        ttk.Checkbutton(row1, text="Email Attendance Report every:",
+                        variable=self.vars.auto_send_reports,
+                        command=self._on_auto_send_toggle).pack(side=tk.LEFT)
+        self.report_interval_spinbox = ttk.Spinbox(row1, textvariable=self.vars.report_interval_weeks,
+                                                    from_=1, to=52, width=4)
+        self.report_interval_spinbox.pack(side=tk.LEFT, padx=(3, 3))
+        ttk.Label(row1, text="weeks").pack(side=tk.LEFT)
+
         # Row 2: Username and Sender Email
         row2 = ttk.Frame(frame)
         row2.pack(fill=tk.X, pady=2)
-        
+
         ttk.Label(row2, text="Username:", width=12).pack(side=tk.LEFT)
         ttk.Entry(row2, textvariable=self.vars.smtp_username, width=25).pack(side=tk.LEFT, padx=(0, 10))
-        
+
         ttk.Label(row2, text="Sender Email:", width=12).pack(side=tk.LEFT)
         ttk.Entry(row2, textvariable=self.vars.sender_email, width=25).pack(side=tk.LEFT)
-        
-        # Row 3: Password and Months to Review
+
+        # Row 3: Password
         row3 = ttk.Frame(frame)
         row3.pack(fill=tk.X, pady=2)
-        
+
         ttk.Label(row3, text="Password:", width=12).pack(side=tk.LEFT)
         self.password_entry = ttk.Entry(row3, textvariable=self.vars.sender_password, width=25, show="*")
         self.password_entry.pack(side=tk.LEFT)
-        
-        # ttk.Label(row3, text="(App Password for Gmail)", font=('TkDefaultFont', 8)).pack(side=tk.LEFT, padx=(10, 20))
-        
-        # ttk.Label(row3, text="Months in PDF:").pack(side=tk.LEFT)
-        # self.pdf_months_spinbox = ttk.Spinbox(
-        #     row3, 
-        #     textvariable=self.vars.pdf_months_to_review, 
-        #     from_=0, 
-        #     to=12, 
-        #     width=6
-        # )
-        # self.pdf_months_spinbox.pack(side=tk.LEFT, padx=(5, 0))
         
     # def _build_pdf_presentation_section(self, parent):
     #     """Build the PDF Presentation section.
@@ -2316,6 +2316,11 @@ class TrainingTrackerApp:
     # ============================================================
     # Event Handlers - Setup Tab
     # ============================================================
+
+    def _on_auto_send_toggle(self):
+        """Enable or disable the report interval spinbox based on the auto-send checkbox."""
+        state = tk.NORMAL if self.vars.auto_send_reports.get() else tk.DISABLED
+        self.report_interval_spinbox.configure(state=state)
 
     def _on_browse_primary(self):
         """Handle Browse button click for primary storage folder."""

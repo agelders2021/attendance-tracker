@@ -137,7 +137,9 @@ class AppVariables:
         
         # Email PDF settings
         self.pdf_months_to_review = tk.IntVar(value=1)
-        
+        self.report_interval_weeks = tk.IntVar(value=4)
+        self.auto_send_reports = tk.BooleanVar(value=False)
+
         # Placeholder for future setup variables
         self.setup_placeholder = tk.StringVar()
         
