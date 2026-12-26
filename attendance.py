@@ -2791,27 +2791,39 @@ class TrainingTrackerApp:
         self.address_entry.pack(side=tk.LEFT)
         self.demographics_entry_widgets.append(self.address_entry)
         
-        # Row 3: Mission Eligible checkbox only (status is auto-derived from cert dates)
+        # Row 3: Provisionally Eligible (left) + Mission Eligible (right)
         row3 = ttk.Frame(frame)
         row3.pack(fill=tk.X, pady=2)
         self.status_radios = []  # kept empty; referenced by _update_demographics_entry_states
+
+        self.provisional_check = ttk.Checkbutton(
+            row3,
+            text="Provisionally Eligible",
+            variable=self.vars.member_roles["Provisional Field Support"],
+            command=self._on_member_role_changed
+        )
+        self.provisional_check.pack(side=tk.LEFT, padx=(0, 20))
+        self.demographics_entry_widgets.append(self.provisional_check)
+
         self.mission_check = ttk.Checkbutton(
             row3,
             text="Mission Eligible",
-            variable=self.vars.mission_eligible
+            variable=self.vars.mission_eligible,
+            command=self._on_mission_eligible_changed
         )
         self.mission_check.pack(side=tk.LEFT)
         self.demographics_entry_widgets.append(self.mission_check)
-        
-        # Row 4: Role radiobuttons (Canine Handler, Field Support, Base Support, Provisional Field Support)
+
+        # Row 4: Role checkboxes (Provisional Field Support is handled separately above)
         row4 = ttk.Frame(frame)
         row4.pack(fill=tk.X, pady=2)
 
         ttk.Label(row4, text="Role:", width=15).pack(side=tk.LEFT)
 
-        # Role checkboxes (multiple roles allowed)
         self.role_checks = []
         for role in ui_support.get_member_roles():
+            if role == "Provisional Field Support":
+                continue  # shown as "Provisionally Eligible" in row3
             cb = ttk.Checkbutton(
                 row4,
                 text=role,
@@ -3236,8 +3248,14 @@ class TrainingTrackerApp:
 
         ttk.Label(row1, text="Dog Name:", width=10).pack(side=tk.LEFT)
         self.dog_name_entry = ttk.Entry(row1, textvariable=self.vars.dog_name, width=25)
-        self.dog_name_entry.pack(side=tk.LEFT)
+        self.dog_name_entry.pack(side=tk.LEFT, padx=(0, 20))
         self.dog_name_entry.bind("<KeyPress>", self._on_dog_name_key)
+
+        self.save_dog_btn = ttk.Button(row1, text="Save Dog", command=self._on_save_dog, width=12)
+        self.save_dog_btn.pack(side=tk.LEFT, padx=(0, 5))
+        self.delete_dog_btn = ttk.Button(row1, text="Delete Dog", command=self._on_delete_dog, width=12)
+        self.delete_dog_btn.pack(side=tk.LEFT, padx=(0, 5))
+        ttk.Button(row1, text="New / Clear", command=self._on_clear_dog, width=12).pack(side=tk.LEFT)
 
         # Dogs list treeview
         list_frame = ttk.LabelFrame(main_container, text="Dogs", padding=5)
@@ -3258,36 +3276,22 @@ class TrainingTrackerApp:
         dogs_scroll.pack(side=tk.RIGHT, fill=tk.Y)
         self.dogs_tree.bind("<<TreeviewSelect>>", self._on_dogs_tree_select)
 
-        # Certifications + buttons
-        cert_btn_frame = ttk.Frame(main_container)
-        cert_btn_frame.pack(fill=tk.X, padx=5, pady=5)
-
-        # Cert treeview
-        cert_frame = ttk.LabelFrame(cert_btn_frame, text="Certifications (double-click to edit)", padding=5)
-        cert_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 5))
+        # Certifications treeview (full width)
+        cert_frame = ttk.LabelFrame(main_container, text="Certifications (double-click to edit)", padding=5)
+        cert_frame.pack(fill=tk.X, padx=5, pady=5)
 
         dcols = ("certification", "date", "agency")
         self.dog_cert_tree = ttk.Treeview(cert_frame, columns=dcols, show="headings", height=5)
         self.dog_cert_tree.heading("certification", text="Certification")
         self.dog_cert_tree.heading("date", text="Date Completed")
         self.dog_cert_tree.heading("agency", text="Certifying Agency")
-        self.dog_cert_tree.column("certification", width=140, anchor=tk.W)
-        self.dog_cert_tree.column("date", width=110, anchor=tk.CENTER)
-        self.dog_cert_tree.column("agency", width=160, anchor=tk.W)
+        self.dog_cert_tree.column("certification", width=180, anchor=tk.W)
+        self.dog_cert_tree.column("date", width=130, anchor=tk.CENTER)
+        self.dog_cert_tree.column("agency", width=250, anchor=tk.W)
         self.dog_cert_tree.tag_configure('oddrow', background='#f0f0f0')
         self.dog_cert_tree.tag_configure('evenrow', background='white')
         self.dog_cert_tree.pack(fill=tk.BOTH, expand=True)
         self.dog_cert_tree.bind("<Double-1>", self._on_dog_cert_double_click)
-
-        # Buttons
-        btn_frame = ttk.LabelFrame(cert_btn_frame, text="Actions", padding=5)
-        btn_frame.pack(side=tk.LEFT, fill=tk.Y)
-
-        self.save_dog_btn = ttk.Button(btn_frame, text="Save Dog", command=self._on_save_dog, width=14)
-        self.save_dog_btn.pack(pady=3)
-        self.delete_dog_btn = ttk.Button(btn_frame, text="Delete Dog", command=self._on_delete_dog, width=14)
-        self.delete_dog_btn.pack(pady=3)
-        ttk.Button(btn_frame, text="New / Clear", command=self._on_clear_dog, width=14).pack(pady=3)
 
         # Populate handler combobox
         self._refresh_dog_handler_combobox()
@@ -3931,6 +3935,10 @@ class TrainingTrackerApp:
                     self.cert_tree.configure(selectmode='none')
             except tk.TclError:
                 pass
+
+        # Apply Mission Eligible → Provisionally Eligible interaction
+        if enable:
+            self._update_provisional_check_state()
                 
     def _store_demographics_entry_widgets(self):
         """Store references to entry widgets that should be disabled when name is empty."""
@@ -3977,6 +3985,24 @@ class TrainingTrackerApp:
                 member['member_role'] = self.vars.get_member_role()
                 self.db.save_member(member)
                 
+    def _on_mission_eligible_changed(self):
+        """When Mission Eligible is checked, clear and disable Provisionally Eligible."""
+        if self._loading_member_data:
+            return
+        self._update_provisional_check_state()
+        self._on_member_role_changed()
+
+    def _update_provisional_check_state(self):
+        """Enable/disable Provisionally Eligible based on the Mission Eligible state."""
+        has_names = bool(self.vars.first_name.get().strip() and self.vars.last_name.get().strip())
+        if not has_names:
+            return
+        if self.vars.mission_eligible.get():
+            self.vars.member_roles["Provisional Field Support"].set(False)
+            self.provisional_check.configure(state=tk.DISABLED)
+        else:
+            self.provisional_check.configure(state=tk.NORMAL)
+
     def _on_new_member(self):
         """Handle New Member button click."""
         # Skip confirmation if form is already empty
@@ -4566,7 +4592,13 @@ class TrainingTrackerApp:
             certs = member.get("certifications", {})
             status = self._derive_status_from_certs(certs)
             status_date = certs.get(status, "") if status else ""
-            eligible = "Yes" if member.get("mission_eligible", False) else "No"
+            roles_str = member.get("member_role", "") or ""
+            if member.get("mission_eligible", False):
+                eligible = "Yes"
+            elif "Provisional Field Support" in roles_str:
+                eligible = "Provisional"
+            else:
+                eligible = "No"
 
             tag = 'oddrow' if i % 2 else 'evenrow'
             self.members_tree.insert("", tk.END,
