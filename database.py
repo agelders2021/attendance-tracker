@@ -302,6 +302,20 @@ class DatabaseManager:
                 except sqlite3.Error:
                     pass
 
+        # Add sort_order to training_locations if missing
+        cursor.execute("PRAGMA table_info(training_locations)")
+        cols = [row[1] for row in cursor.fetchall()]
+        if 'sort_order' not in cols:
+            try:
+                cursor.execute("ALTER TABLE training_locations ADD COLUMN sort_order INTEGER DEFAULT 0")
+                # Assign sequential sort_order to existing rows by current alpha order
+                cursor.execute("SELECT id FROM training_locations ORDER BY location_name")
+                for i, (loc_id,) in enumerate(cursor.fetchall()):
+                    cursor.execute("UPDATE training_locations SET sort_order = ? WHERE id = ?", (i, loc_id))
+                self.connection.commit()
+            except sqlite3.Error:
+                pass
+
     def close(self):
         """Close the database connection."""
         if self.connection:
@@ -521,9 +535,11 @@ class DatabaseManager:
         try:
             conn = self._get_connection()
             cursor = conn.cursor()
+            cursor.execute("SELECT MAX(sort_order) FROM training_locations")
+            max_order = cursor.fetchone()[0] or 0
             cursor.execute(
-                "INSERT INTO training_locations (location_name) VALUES (?)",
-                (location_name.strip(),)
+                "INSERT INTO training_locations (location_name, sort_order) VALUES (?, ?)",
+                (location_name.strip(), max_order + 1)
             )
             conn.commit()
             return True
@@ -555,16 +571,32 @@ class DatabaseManager:
             print(f"Error removing training location: {e}")
             return False
             
+    def reorder_training_locations(self, ordered_names: list) -> bool:
+        """Update sort_order for training locations to match the given order."""
+        try:
+            conn = self._get_connection()
+            cursor = conn.cursor()
+            for i, name in enumerate(ordered_names):
+                cursor.execute(
+                    "UPDATE training_locations SET sort_order = ? WHERE location_name = ?",
+                    (i, name)
+                )
+            conn.commit()
+            return True
+        except sqlite3.Error as e:
+            print(f"Error reordering training locations: {e}")
+            return False
+
     def get_training_locations(self) -> List[str]:
         """Get all training locations.
-        
+
         Returns:
             List of location names sorted alphabetically
         """
         try:
             conn = self._get_connection()
             cursor = conn.cursor()
-            cursor.execute("SELECT location_name FROM training_locations ORDER BY location_name")
+            cursor.execute("SELECT location_name FROM training_locations ORDER BY sort_order, location_name")
             return [row[0] for row in cursor.fetchall()]
         except sqlite3.Error as e:
             print(f"Error getting training locations: {e}")
@@ -1586,6 +1618,22 @@ class DatabaseManager:
             print(f"Error removing certification type: {e}")
             return False
             
+    def reorder_certification_types(self, ordered_names: list) -> bool:
+        """Update sort_order for certification types to match the given order."""
+        try:
+            conn = self._get_connection()
+            cursor = conn.cursor()
+            for i, name in enumerate(ordered_names):
+                cursor.execute(
+                    "UPDATE certification_types SET sort_order = ? WHERE certification_name = ?",
+                    (i, name)
+                )
+            conn.commit()
+            return True
+        except sqlite3.Error as e:
+            print(f"Error reordering certification types: {e}")
+            return False
+
     # ============================================================
     # Canine Certification Types Operations
     # ============================================================
@@ -1634,6 +1682,23 @@ class DatabaseManager:
             return False
         except sqlite3.Error as e:
             print(f"Error removing canine certification type: {e}")
+            return False
+
+    def reorder_canine_certification_types(self, ordered_names: list) -> bool:
+        """Update sort_order for canine certification types to match the given order."""
+        try:
+            conn = self._get_connection()
+            cursor = conn.cursor()
+            for i, name in enumerate(ordered_names):
+                cursor.execute(
+                    "UPDATE canine_certification_types SET sort_order = ? WHERE certification_name = ?",
+                    (i, name)
+                )
+            conn.commit()
+            self._save_canine_certifications_json()
+            return True
+        except sqlite3.Error as e:
+            print(f"Error reordering canine certification types: {e}")
             return False
 
     def _save_canine_certifications_json(self):

@@ -2172,33 +2172,41 @@ class TrainingTrackerApp:
         
         self.locations_listbox = tk.Listbox(listbox_container, width=20, height=8, exportselection=False)
         self.locations_listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        
+
         scrollbar = ttk.Scrollbar(listbox_container, orient=tk.VERTICAL, command=self.locations_listbox.yview)
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         self.locations_listbox.configure(yscrollcommand=scrollbar.set)
-        
+
         # Bind selection event
         self.locations_listbox.bind('<<ListboxSelect>>', self._on_location_listbox_select)
-        
+
         # Right side: Entry and buttons
         right_frame = ttk.Frame(content)
         right_frame.pack(side=tk.LEFT, anchor=tk.N)
-        
+
         # Location entry
         ttk.Label(right_frame, text="Location:").pack(anchor=tk.W)
-        
+
         self.new_location_var = tk.StringVar()
         self.location_entry = ttk.Entry(right_frame, textvariable=self.new_location_var, width=20)
         self.location_entry.pack(anchor=tk.W, pady=(0, 5))
         self.location_entry.bind('<Return>', self._on_add_location_enter)
-        
+
         # Add Location button
         ttk.Button(right_frame, text="Add Location", command=self._on_add_location).pack(anchor=tk.W, pady=(0, 5), fill=tk.X)
-        
+
         # Remove Selected button
-        self.remove_location_btn = ttk.Button(right_frame, text="Remove Selected", 
+        self.remove_location_btn = ttk.Button(right_frame, text="Remove Selected",
                                                command=self._on_remove_location, state=tk.DISABLED)
-        self.remove_location_btn.pack(anchor=tk.W, fill=tk.X)
+        self.remove_location_btn.pack(anchor=tk.W, fill=tk.X, pady=(0, 5))
+
+        # Move Up / Move Down buttons
+        self.move_up_location_btn = ttk.Button(right_frame, text="Move Up", width=10,
+                                                command=self._on_move_location_up, state=tk.DISABLED)
+        self.move_up_location_btn.pack(anchor=tk.W, fill=tk.X, pady=(0, 2))
+        self.move_down_location_btn = ttk.Button(right_frame, text="Move Down", width=10,
+                                                  command=self._on_move_location_down, state=tk.DISABLED)
+        self.move_down_location_btn.pack(anchor=tk.W, fill=tk.X)
         
     def _build_certifications_list(self, parent):
         """Build the Certifications list section.
@@ -2222,33 +2230,41 @@ class TrainingTrackerApp:
         
         self.certifications_listbox = tk.Listbox(listbox_container, width=20, height=8, exportselection=False)
         self.certifications_listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        
+
         scrollbar = ttk.Scrollbar(listbox_container, orient=tk.VERTICAL, command=self.certifications_listbox.yview)
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         self.certifications_listbox.configure(yscrollcommand=scrollbar.set)
-        
+
         # Bind selection event
         self.certifications_listbox.bind('<<ListboxSelect>>', self._on_certification_listbox_select)
-        
+
         # Right side: Entry and buttons
         right_frame = ttk.Frame(content)
         right_frame.pack(side=tk.LEFT, anchor=tk.N)
-        
+
         # Certification entry
         ttk.Label(right_frame, text="Certification:").pack(anchor=tk.W)
-        
+
         self.new_certification_var = tk.StringVar()
         self.certification_entry = ttk.Entry(right_frame, textvariable=self.new_certification_var, width=20)
         self.certification_entry.pack(anchor=tk.W, pady=(0, 5))
         self.certification_entry.bind('<Return>', self._on_add_certification_enter)
-        
+
         # Add Certification button
         ttk.Button(right_frame, text="Add Certification", command=self._on_add_certification).pack(anchor=tk.W, pady=(0, 5), fill=tk.X)
-        
+
         # Remove Selected button
-        self.remove_certification_btn = ttk.Button(right_frame, text="Remove Selected", 
+        self.remove_certification_btn = ttk.Button(right_frame, text="Remove Selected",
                                                     command=self._on_remove_certification, state=tk.DISABLED)
-        self.remove_certification_btn.pack(anchor=tk.W, fill=tk.X)
+        self.remove_certification_btn.pack(anchor=tk.W, fill=tk.X, pady=(0, 5))
+
+        # Move Up / Move Down buttons
+        self.move_up_cert_btn = ttk.Button(right_frame, text="Move Up", width=10,
+                                            command=self._on_move_cert_up, state=tk.DISABLED)
+        self.move_up_cert_btn.pack(anchor=tk.W, fill=tk.X, pady=(0, 2))
+        self.move_down_cert_btn = ttk.Button(right_frame, text="Move Down", width=10,
+                                              command=self._on_move_cert_down, state=tk.DISABLED)
+        self.move_down_cert_btn.pack(anchor=tk.W, fill=tk.X)
         
     def _build_canine_certifications_list(self, parent):
         """Build the Canine Certifications list section."""
@@ -2287,7 +2303,15 @@ class TrainingTrackerApp:
 
         self.remove_canine_certification_btn = ttk.Button(right_frame, text="Remove Selected",
                                                           command=self._on_remove_canine_cert, state=tk.DISABLED)
-        self.remove_canine_certification_btn.pack(anchor=tk.W, fill=tk.X)
+        self.remove_canine_certification_btn.pack(anchor=tk.W, fill=tk.X, pady=(0, 5))
+
+        # Move Up / Move Down buttons
+        self.move_up_canine_cert_btn = ttk.Button(right_frame, text="Move Up", width=10,
+                                                   command=self._on_move_canine_cert_up, state=tk.DISABLED)
+        self.move_up_canine_cert_btn.pack(anchor=tk.W, fill=tk.X, pady=(0, 2))
+        self.move_down_canine_cert_btn = ttk.Button(right_frame, text="Move Down", width=10,
+                                                     command=self._on_move_canine_cert_down, state=tk.DISABLED)
+        self.move_down_canine_cert_btn.pack(anchor=tk.W, fill=tk.X)
 
     # ============================================================
     # Event Handlers - Setup Tab
@@ -2520,16 +2544,11 @@ class TrainingTrackerApp:
         pass
         
     def _on_location_listbox_select(self, event=None):
-        """Handle selection change in locations listbox.
-        
-        Args:
-            event: The tkinter event
-        """
+        """Handle selection change in locations listbox."""
         selection = self.locations_listbox.curselection()
-        if selection:
-            self.remove_location_btn.configure(state=tk.NORMAL)
-        else:
-            self.remove_location_btn.configure(state=tk.DISABLED)
+        self.remove_location_btn.configure(state=tk.NORMAL if selection else tk.DISABLED)
+        self._update_move_buttons(self.locations_listbox,
+                                  self.move_up_location_btn, self.move_down_location_btn)
             
     def _on_add_location_enter(self, event=None):
         """Handle Enter key in location entry.
@@ -2584,25 +2603,19 @@ class TrainingTrackerApp:
     def _refresh_locations_listbox(self):
         """Refresh the locations listbox from database."""
         self.locations_listbox.delete(0, tk.END)
-        
         if self.db.database_exists():
-            locations = self.db.get_training_locations()
-            for loc in locations:
+            for loc in self.db.get_training_locations():
                 self.locations_listbox.insert(tk.END, loc)
-                
         self.remove_location_btn.configure(state=tk.DISABLED)
+        self.move_up_location_btn.configure(state=tk.DISABLED)
+        self.move_down_location_btn.configure(state=tk.DISABLED)
         
     def _on_certification_listbox_select(self, event=None):
-        """Handle selection change in certifications listbox.
-        
-        Args:
-            event: The tkinter event
-        """
+        """Handle selection change in certifications listbox."""
         selection = self.certifications_listbox.curselection()
-        if selection:
-            self.remove_certification_btn.configure(state=tk.NORMAL)
-        else:
-            self.remove_certification_btn.configure(state=tk.DISABLED)
+        self.remove_certification_btn.configure(state=tk.NORMAL if selection else tk.DISABLED)
+        self._update_move_buttons(self.certifications_listbox,
+                                  self.move_up_cert_btn, self.move_down_cert_btn)
             
     def _on_add_certification_enter(self, event=None):
         """Handle Enter key in certification entry.
@@ -2655,20 +2668,18 @@ class TrainingTrackerApp:
     def _refresh_certifications_listbox(self):
         """Refresh the certifications listbox from database."""
         self.certifications_listbox.delete(0, tk.END)
-        
         if self.db.database_exists():
-            certs = self.db.get_certification_types()
-            for cert in certs:
+            for cert in self.db.get_certification_types():
                 self.certifications_listbox.insert(tk.END, cert)
-                
         self.remove_certification_btn.configure(state=tk.DISABLED)
+        self.move_up_cert_btn.configure(state=tk.DISABLED)
+        self.move_down_cert_btn.configure(state=tk.DISABLED)
         
     def _on_canine_cert_listbox_select(self, event=None):
         selection = self.canine_certifications_listbox.curselection()
-        if selection:
-            self.remove_canine_certification_btn.configure(state=tk.NORMAL)
-        else:
-            self.remove_canine_certification_btn.configure(state=tk.DISABLED)
+        self.remove_canine_certification_btn.configure(state=tk.NORMAL if selection else tk.DISABLED)
+        self._update_move_buttons(self.canine_certifications_listbox,
+                                  self.move_up_canine_cert_btn, self.move_down_canine_cert_btn)
 
     def _on_add_canine_cert_enter(self, event=None):
         self._on_add_canine_cert()
@@ -2707,10 +2718,72 @@ class TrainingTrackerApp:
     def _refresh_canine_certs_listbox(self):
         self.canine_certifications_listbox.delete(0, tk.END)
         if self.db.database_exists():
-            certs = self.db.get_canine_certification_types()
-            for cert in certs:
+            for cert in self.db.get_canine_certification_types():
                 self.canine_certifications_listbox.insert(tk.END, cert)
         self.remove_canine_certification_btn.configure(state=tk.DISABLED)
+        self.move_up_canine_cert_btn.configure(state=tk.DISABLED)
+        self.move_down_canine_cert_btn.configure(state=tk.DISABLED)
+
+    # ============================================================
+    # Setup Tab — Move Up/Down helpers
+    # ============================================================
+
+    def _update_move_buttons(self, listbox, up_btn, down_btn):
+        """Enable/disable move buttons based on current listbox selection."""
+        sel = listbox.curselection()
+        if not sel:
+            up_btn.configure(state=tk.DISABLED)
+            down_btn.configure(state=tk.DISABLED)
+            return
+        idx = sel[0]
+        up_btn.configure(state=tk.NORMAL if idx > 0 else tk.DISABLED)
+        down_btn.configure(state=tk.NORMAL if idx < listbox.size() - 1 else tk.DISABLED)
+
+    def _move_listbox_item(self, listbox, direction, persist_fn, up_btn, down_btn):
+        """Move the selected listbox item up (-1) or down (+1) and persist the new order."""
+        sel = listbox.curselection()
+        if not sel:
+            return
+        idx = sel[0]
+        new_idx = idx + direction
+        if new_idx < 0 or new_idx >= listbox.size():
+            return
+        item = listbox.get(idx)
+        listbox.delete(idx)
+        listbox.insert(new_idx, item)
+        listbox.selection_set(new_idx)
+        persist_fn(list(listbox.get(0, tk.END)))
+        self._update_move_buttons(listbox, up_btn, down_btn)
+
+    def _on_move_location_up(self):
+        self._move_listbox_item(self.locations_listbox, -1,
+                                lambda items: self.db.reorder_training_locations(items),
+                                self.move_up_location_btn, self.move_down_location_btn)
+
+    def _on_move_location_down(self):
+        self._move_listbox_item(self.locations_listbox, 1,
+                                lambda items: self.db.reorder_training_locations(items),
+                                self.move_up_location_btn, self.move_down_location_btn)
+
+    def _on_move_cert_up(self):
+        self._move_listbox_item(self.certifications_listbox, -1,
+                                lambda items: self.db.reorder_certification_types(items),
+                                self.move_up_cert_btn, self.move_down_cert_btn)
+
+    def _on_move_cert_down(self):
+        self._move_listbox_item(self.certifications_listbox, 1,
+                                lambda items: self.db.reorder_certification_types(items),
+                                self.move_up_cert_btn, self.move_down_cert_btn)
+
+    def _on_move_canine_cert_up(self):
+        self._move_listbox_item(self.canine_certifications_listbox, -1,
+                                lambda items: self.db.reorder_canine_certification_types(items),
+                                self.move_up_canine_cert_btn, self.move_down_canine_cert_btn)
+
+    def _on_move_canine_cert_down(self):
+        self._move_listbox_item(self.canine_certifications_listbox, 1,
+                                lambda items: self.db.reorder_canine_certification_types(items),
+                                self.move_up_canine_cert_btn, self.move_down_canine_cert_btn)
 
     # ============================================================
     # Demographics Tab
